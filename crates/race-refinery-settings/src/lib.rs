@@ -1,5 +1,9 @@
 use std::fs;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -330,24 +334,98 @@ pub fn settings_path() -> PathBuf {
     data_dir().join("settings.json")
 }
 
+/// Last settings read or saved by this process, used when a read fails.
+static LAST_GOOD: Mutex<Option<AppSettings>> = Mutex::new(None);
+/// Serializes saves; they share one temp file.
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+/// The coach and HUD re-read settings many times a second, so damage is reported once.
+static REPORTED: AtomicBool = AtomicBool::new(false);
+
+/// Load settings. A file that cannot be read or parsed never discards what this
+/// process already loaded, and is copied to `settings.json.bak` before any save
+/// can overwrite it. Single invalid fields fall back to their default.
 pub fn load_settings() -> AppSettings {
     let path = settings_path();
-    let Ok(content) = fs::read_to_string(&path) else {
-        return AppSettings::default();
+    match read_settings(&path) {
+        Ok(Some((settings, dropped))) => {
+            if !dropped.is_empty() {
+                report_damage(&path, &format!("ignored invalid fields {dropped:?}"));
+            }
+            remember(&settings);
+            settings
+        }
+        Ok(None) => AppSettings::default(),
+        Err(e) => {
+            report_damage(&path, &format!("{e:#}"));
+            LAST_GOOD
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .unwrap_or_default()
+        }
+    }
+}
+
+fn remember(settings: &AppSettings) {
+    *LAST_GOOD.lock().unwrap_or_else(PoisonError::into_inner) = Some(settings.clone());
+}
+
+fn report_damage(path: &Path, what: &str) {
+    if REPORTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    tracing::warn!("Settings file {}: {what}", path.display());
+    if let Err(e) = fs::copy(path, path.with_extension("json.bak")) {
+        tracing::warn!("Settings backup failed: {e}");
+    }
+}
+
+/// Settings at `path` plus the names of fields that had to be dropped. `None` when
+/// the file does not exist.
+fn read_settings(path: &Path) -> anyhow::Result<Option<(AppSettings, Vec<String>)>> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
     };
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&content) else {
-        return AppSettings::default();
-    };
+    parse_settings(&content).map(Some)
+}
+
+fn parse_settings(content: &str) -> anyhow::Result<(AppSettings, Vec<String>)> {
+    let mut value: serde_json::Value = serde_json::from_str(content)?;
+    if !value.is_object() {
+        anyhow::bail!("settings are not a JSON object");
+    }
     let had_layout = value.get("overlayLayout").is_some();
     pad_overlay_widgets(&mut value);
-    let Ok(mut settings) = serde_json::from_value::<AppSettings>(value) else {
-        return AppSettings::default();
+    let (mut settings, dropped) = match serde_json::from_value::<AppSettings>(value.clone()) {
+        Ok(settings) => (settings, Vec::new()),
+        Err(_) => salvage_fields(value)?,
     };
     // Upgrade a coach-only config to the shared widget layout once.
     if !had_layout {
         settings.overlay_layout = OverlayLayout::from_legacy(&settings);
     }
-    settings
+    Ok((settings, dropped))
+}
+
+/// Keep every top-level field that is valid on its own.
+fn salvage_fields(value: serde_json::Value) -> anyhow::Result<(AppSettings, Vec<String>)> {
+    let serde_json::Value::Object(fields) = value else {
+        anyhow::bail!("settings are not a JSON object");
+    };
+    let mut kept = serde_json::Map::new();
+    let mut dropped = Vec::new();
+    for (key, field) in fields {
+        let mut single = serde_json::Map::new();
+        single.insert(key.clone(), field.clone());
+        if serde_json::from_value::<AppSettings>(single.into()).is_ok() {
+            kept.insert(key, field);
+        } else {
+            dropped.push(key);
+        }
+    }
+    Ok((serde_json::from_value(kept.into())?, dropped))
 }
 
 /// Resize a stored `overlayLayout.widgets` array to the current slot count.
@@ -374,13 +452,40 @@ fn pad_overlay_widgets(value: &mut serde_json::Value) {
 }
 
 pub fn save_settings(settings: &AppSettings) -> anyhow::Result<()> {
-    let path = settings_path();
+    write_settings(&settings_path(), settings)?;
+    remember(settings);
+    Ok(())
+}
+
+/// Write to a temp file and rename, so readers never see a partial file.
+fn write_settings(path: &Path, settings: &AppSettings) -> anyhow::Result<()> {
+    let _saving = SAVE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(settings)?;
-    fs::write(path, json)?;
-    Ok(())
+    let temp = path.with_extension("json.tmp");
+    {
+        use std::io::Write;
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(json.as_bytes())?;
+        file.sync_all()?;
+    }
+    // Windows can refuse the rename while a reader has the old file open.
+    let mut attempt = 0;
+    loop {
+        match fs::rename(&temp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && attempt < 20 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&temp);
+                return Err(e.into());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -404,6 +509,47 @@ mod tests {
             },
             "audioCoachVolume": 0.25
         })
+    }
+
+    #[test]
+    fn one_bad_field_keeps_the_rest() {
+        let (settings, dropped) =
+            parse_settings(r#"{"audioCoachVolume": 0.25, "mcpPort": 70000}"#).unwrap();
+        assert_eq!(settings.audio_coach_volume, 0.25);
+        assert_eq!(settings.mcp_port, AppSettings::default().mcp_port);
+        assert_eq!(dropped, ["mcpPort"]);
+    }
+
+    #[test]
+    fn truncated_settings_are_an_error_not_defaults() {
+        assert!(parse_settings("").is_err());
+        assert!(parse_settings(r#"{"audioCoachVolume": 0."#).is_err());
+        assert!(parse_settings("[]").is_err());
+    }
+
+    #[test]
+    fn readers_never_see_a_partial_save() {
+        let dir = std::env::temp_dir().join(format!("rr-settings-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let mut settings = AppSettings::default();
+        write_settings(&path, &settings).unwrap();
+
+        let reader = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for _ in 0..300 {
+                    read_settings(&path).expect("readable").expect("present");
+                }
+            })
+        };
+        for i in 0..50 {
+            settings.audio_coach_volume = i as f32 / 50.0;
+            write_settings(&path, &settings).unwrap();
+        }
+        reader.join().unwrap();
+        let (saved, _) = read_settings(&path).unwrap().unwrap();
+        assert_eq!(saved.audio_coach_volume, settings.audio_coach_volume);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

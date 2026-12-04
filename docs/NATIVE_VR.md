@@ -80,7 +80,7 @@ copy openxr-layer\manifest\race_refinery_openxr_layer.json      src-tauri\resour
 # 2. Run Race Refinery
 npm run tauri dev
 
-# 3. In the app: Start live monitor → Settings → VR mode Native → Install VR layer
+# 3. In the app: Start live monitor → Overlays → Mode Native → Install VR layer
 # 4. Start in-headset HUD, restart iRacing (OpenXR), enable widgets under Overlay widgets
 ```
 
@@ -95,7 +95,7 @@ npm run tauri build
 ## Install and enable
 
 In Race Refinery: start the live monitor, then **Start in-headset HUD** with VR mode
-set to **Native** (Settings → VR mode). If the layer is not yet registered, the
+set to **Native** (Overlays → Mode). If the layer is not yet registered, the
 panel shows an **Install VR layer** button, which registers the manifest under
 `HKCU\Software\Khronos\OpenXR\1\ApiLayers\Implicit`
 (see [`layer_install.rs`](../src-tauri/src/vr/layer_install.rs)). Restart iRacing
@@ -111,9 +111,9 @@ implicit API layers, confirm iRacing is in **OpenXR** (not OpenVR), then retry.
 ## Quest 3 + Meta Link setup
 
 1. Connect the Quest 3 via Meta Link (or Air Link) and set iRacing to **OpenXR**.
-2. In Race Refinery: Settings → **VR mode: Native**, install the VR layer, start the
+2. In Race Refinery: Overlays → **Native layer**, install the VR layer, start the
    in-headset HUD, then launch iRacing and get on track.
-3. Under **Settings → VR placement**, enable the widgets you want and tune each
+3. Under **Overlays → In your headset**, enable the widgets you want and tune each
    one's anchor, depth, left/right, height, tilt, size, and opacity. Widgets are
    fixed in the cockpit by default (see [Placement and recenter](#placement-and-recenter)).
 4. Choose **Field pace (coach)** (session best, optimal, or both) for the FLD/OPT
@@ -124,9 +124,9 @@ implicit API layers, confirm iRacing is in **OpenXR** (not OpenVR), then retry.
 Race Refinery ships one shared widget catalog. Enable flags and field-pace preference
 drive the Live in-app preview, **monitor overlay windows**, the native layer, and
 the web HUD at `:17342`. Enable once; place twice — `desktop*` for monitor
-windows, `vr*` (Settings → VR placement) for the headset.
+windows, `vr*` (Overlays → In your headset) for the headset.
 VR widgets default to 0.55× scale and 75% opacity; the coach's size, opacity, and
-height can also be tuned live from the Live page VR panel (changes land within a
+height can also be tuned live from the Overlays page (changes land within a
 frame or two), while the monitor overlay keeps its own `desktop*` sizes.
 
 The protocol carries five overlay slots; the slot index equals the widget kind,
@@ -162,11 +162,11 @@ and `vrTiltDeg` pitch (+ = face upward, for dash-level panels).
 The layer anchors on the first tracked frame of each iRacing session. To move
 the whole layout in front of where you're sitting now, **recenter**:
 
-- **Recenter now** on the Settings page (or **Recenter** on the Live VR panel).
-- A **keyboard hotkey** (Settings → VR recenter → Keyboard → Bind), registered
+- **Recenter now** on the Overlays page.
+- A **keyboard hotkey** (Overlays → Recenter → Keyboard → Bind), registered
   system-wide via the global-shortcut plugin. It works while iRacing has focus,
   and the combo is reserved for Race Refinery while it runs.
-- A **wheel / button-box button** (Settings → VR recenter → Wheel button → Bind),
+- A **wheel / button-box button** (Overlays → Recenter → Wheel button → Bind),
   read through DirectInput in background, non-exclusive mode
   ([`race-refinery-input`](../crates/race-refinery-input/src/lib.rs)), so iRacing still sees
   the press. Bindings match by device instance GUID, falling back to the product
@@ -194,7 +194,7 @@ after pulling a protocol change (see the dev workflow above).
 ## In-app, monitor, and web preview
 
 Enable or disable widget slots and field pace from Live / Settings (`overlayLayout`).
-The Live page shows an in-app coach preview and can start **monitor overlays**
+The Live page shows an in-app coach preview and the Overlays page can start **monitor overlays**
 (always-on-top windows labeled `monitor-<kind>`). The same slot config drives the
 native layer and the browser HUD at `http://127.0.0.1:17342/vr`.
 

@@ -1,4 +1,4 @@
-import { formatLapTime } from "../shared/format";
+import { formatLapTime, formatSpeedKph } from "../shared/format";
 import type { LiveSnapshot } from "../shared/types";
 import { deltaClass, fmtDelta, fmtGap, packLabel, positionLabel, sectorProgress } from "./format";
 
@@ -74,7 +74,7 @@ export function CoachWidget({ snap, fieldPaceMode }: Props) {
         ))}
       </div>
       <div className="pw-coach-footer">
-        {snap.fuelLevel.toFixed(1)} L {"\u00b7"} {Math.round(snap.speed)}
+        {snap.fuelLevel.toFixed(1)} L {"\u00b7"} {formatSpeedKph(snap.speed)} km/h
       </div>
     </div>
   );

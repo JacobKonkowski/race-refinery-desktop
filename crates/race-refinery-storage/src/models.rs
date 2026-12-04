@@ -126,6 +126,32 @@ pub struct LibrarySession {
     pub laps: Vec<LibraryLap>,
 }
 
+/// One session's fastest pace-eligible lap, for a personal-best trend.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionBest {
+    pub session_id: i64,
+    pub session_date: String,
+    pub best_lap_ms: f64,
+}
+
+/// Fastest laps and sectors for one track and car across every session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalBest {
+    pub track: String,
+    pub car: String,
+    pub best_lap_ms: f64,
+    pub lap_id: i64,
+    pub session_id: i64,
+    pub session_date: String,
+    /// Best sectors from any session added up; `None` without full sector times.
+    pub theoretical_ms: Option<f64>,
+    pub best_sectors: Vec<SectorTime>,
+    /// Oldest first.
+    pub sessions: Vec<SessionBest>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LapSetSummary {

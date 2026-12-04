@@ -13,7 +13,8 @@ use super::corners::{
 use super::types::{TracePoint, TrafficEvent};
 
 /// Number of points on the shared distance grid used to align two laps.
-const GRID_POINTS: usize = 200;
+/// Fine enough to zoom into one corner.
+const GRID_POINTS: usize = 500;
 
 /// One lap's stored products, as needed for a comparison.
 pub struct CompareInput<'a> {

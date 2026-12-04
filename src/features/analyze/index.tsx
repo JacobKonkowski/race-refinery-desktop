@@ -1,19 +1,12 @@
 import type { Feature } from "../registry";
+import { AnalyzeIcon } from "../../shell/icons";
 import { AnalyzePage } from "./AnalyzePage";
-import { navigateToFeature } from "../../shared/navigation";
-
-function AnalyzeHeaderActions() {
-  return (
-    <button className="btn" onClick={() => navigateToFeature("library")}>
-      Change in Lap Library
-    </button>
-  );
-}
 
 export const analyzeFeature: Feature = {
   id: "analyze",
   label: "Analyze",
   path: "/analyze",
+  Icon: AnalyzeIcon,
+  ownsTitle: true,
   element: <AnalyzePage />,
-  HeaderActions: AnalyzeHeaderActions,
 };

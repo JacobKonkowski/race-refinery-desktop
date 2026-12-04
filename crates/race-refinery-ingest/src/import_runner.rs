@@ -6,8 +6,8 @@ use tracing::info;
 
 use crate::ibt_importer::ImportResult;
 use crate::{
-    file_identity_hash, parse_ibt_file_with_progress, save_parsed_ibt, ImportHandles,
-    ProgressCallback,
+    file_identity_hash, is_being_written, parse_ibt_file_with_progress, replace_parsed_ibt,
+    save_parsed_ibt, ImportHandles, ProgressCallback,
 };
 use race_refinery_storage::ImportStatus;
 
@@ -18,10 +18,23 @@ pub async fn run_import(
     import: &ImportHandles,
     path: PathBuf,
 ) -> Result<ImportResult> {
+    let result = import_file(app, import, path).await;
+    if let Err(e) = &result {
+        fail_status(app, import, format!("Import failed: {e:#}"));
+    }
+    result
+}
+
+async fn import_file(
+    app: &AppHandle,
+    import: &ImportHandles,
+    path: PathBuf,
+) -> Result<ImportResult> {
     if let Some(result) = try_skip_import(import, &path)? {
         finish_status(app, import, &result);
         return Ok(result);
     }
+    ensure_not_recording(&path)?;
 
     let _gate = import.import_gate.lock().await;
 
@@ -47,22 +60,35 @@ pub async fn run_import(
 }
 
 /// Re-parse an already-imported IBT with the current analysis and replace the
-/// stored session. The old rows are deleted only after the file parses, so a
-/// missing or unreadable file leaves the session intact.
+/// stored session. Rows are swapped in one transaction after the file parses, so
+/// any failure leaves the session intact.
 pub async fn run_reimport(
     app: &AppHandle,
     import: &ImportHandles,
     session_id: i64,
     path: PathBuf,
 ) -> Result<ImportResult> {
+    let result = reimport_file(app, import, session_id, path).await;
+    if let Err(e) = &result {
+        fail_status(app, import, format!("Re-import failed: {e:#}"));
+    }
+    result
+}
+
+async fn reimport_file(
+    app: &AppHandle,
+    import: &ImportHandles,
+    session_id: i64,
+    path: PathBuf,
+) -> Result<ImportResult> {
+    ensure_not_recording(&path)?;
     let _gate = import.import_gate.lock().await;
     let (analyzed, hash, elapsed_ms) = parse_with_status(app, import, &path).await?;
     let import_save = import.clone();
     let path_save = path.clone();
     let result = tokio::task::spawn_blocking(move || {
         let db = import_save.db.lock();
-        db.delete_session(session_id)?;
-        save_parsed_ibt(&db, &path_save, analyzed, &hash, elapsed_ms)
+        replace_parsed_ibt(&db, session_id, &path_save, analyzed, &hash, elapsed_ms)
     })
     .await
     .context("save task join")??;
@@ -70,6 +96,13 @@ pub async fn run_reimport(
     finish_status(app, import, &result);
     let _ = app.emit("import-complete", result.session_id);
     Ok(result)
+}
+
+fn ensure_not_recording(path: &Path) -> Result<()> {
+    if is_being_written(path) {
+        anyhow::bail!("{} is still being recorded", path.display());
+    }
+    Ok(())
 }
 
 async fn parse_with_status(
@@ -149,6 +182,11 @@ fn try_skip_import(import: &ImportHandles, path: &Path) -> Result<Option<ImportR
     Ok(None)
 }
 
+/// Clear the busy flag after a failure so the UI does not stay locked.
+fn fail_status(app: &AppHandle, import: &ImportHandles, message: String) {
+    set_status(app, import, None, false, 0.0, message);
+}
+
 fn set_status(
     app: &AppHandle,
     import: &ImportHandles,
@@ -169,24 +207,30 @@ fn set_status(
 
 /// Set the final status after a folder scan, summing laps/time across every
 /// file that was actually imported (skipped/already-imported files don't
-/// count towards the totals).
+/// count towards the totals). Files that failed are counted in the message.
 pub fn finish_folder_status(
     app: &AppHandle,
     import: &ImportHandles,
     imported_files: usize,
+    failed_files: usize,
     total_files: usize,
     total_laps: usize,
     total_elapsed_ms: u128,
 ) {
-    let message = if total_files == 0 {
+    let mut message = if total_files == 0 {
         "No IBT files found".into()
-    } else if imported_files == 0 {
+    } else if imported_files == 0 && failed_files == 0 {
         format!("Scanned {total_files} file(s), already imported")
+    } else if imported_files == 0 {
+        format!("Scanned {total_files} file(s), none imported")
     } else {
         format!(
             "Imported {total_laps} laps across {imported_files}/{total_files} file(s) in {total_elapsed_ms} ms"
         )
     };
+    if failed_files > 0 {
+        message.push_str(&format!("; {failed_files} could not be imported"));
+    }
     {
         let mut status = import.import_status.lock();
         *status = ImportStatus {

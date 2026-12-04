@@ -67,7 +67,7 @@ pub fn run_hud_server(
     own_status: bool,
 ) -> anyhow::Result<()> {
     let addr = format!("127.0.0.1:{HUD_PORT}");
-    let listener = TcpListener::bind(&addr)?;
+    let listener = bind_with_retry(&addr, &cancel)?;
     if own_status {
         service.status.lock().message = format!("HUD ready at {}", hud_url());
         service.status.lock().runtime = "OpenXR (Web HUD)".into();
@@ -93,17 +93,65 @@ pub fn run_hud_server(
         }
     }
 
-    if own_status {
-        service.status.lock().active = false;
-        service.status.lock().message = "In-headset HUD stopped".into();
-    }
+    // `stop` already set the final status, and a newer run may own it by now.
     Ok(())
 }
 
-fn handle_connection(stream: &mut std::net::TcpStream, live: &LiveService) -> std::io::Result<()> {
+/// A quick restart can race the previous server releasing the port.
+fn bind_with_retry(addr: &str, cancel: &CancellationToken) -> std::io::Result<TcpListener> {
+    let mut attempts = 0;
+    loop {
+        match TcpListener::bind(addr) {
+            Err(_) if attempts < 10 && !cancel.is_cancelled() => {
+                attempts += 1;
+                thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Reject requests a web page could route here through DNS rebinding.
+fn host_is_loopback(request: &str) -> bool {
+    request
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("host").then(|| value.trim())
+        })
+        .map(|host| host.split_once(':').map_or(host, |(name, _)| name))
+        .is_none_or(|name| name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost"))
+}
+
+const IO_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_REQUEST_HEAD: usize = 8 * 1024;
+
+/// Read until the blank line that ends the headers; they can span several reads.
+fn read_request_head(stream: &mut std::net::TcpStream) -> std::io::Result<String> {
+    let mut head = Vec::new();
     let mut buf = [0u8; 1024];
-    let n = stream.read(&mut buf)?;
-    let req = String::from_utf8_lossy(&buf[..n]);
+    while head.len() < MAX_REQUEST_HEAD && !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = stream.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        head.extend_from_slice(&buf[..n]);
+    }
+    Ok(String::from_utf8_lossy(&head).into_owned())
+}
+
+fn handle_connection(stream: &mut std::net::TcpStream, live: &LiveService) -> std::io::Result<()> {
+    // Windows sockets inherit the listener's non-blocking mode.
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    let req = read_request_head(stream)?;
+    if !host_is_loopback(&req) {
+        return stream.write_all(
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    }
     let raw_path = req
         .lines()
         .next()
@@ -135,7 +183,7 @@ fn handle_connection(stream: &mut std::net::TcpStream, live: &LiveService) -> st
     };
 
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(response.as_bytes())?;
@@ -284,7 +332,7 @@ const VR_HUD_HTML: &str = r#"<!DOCTYPE html>
         '</div>' +
         (packLabel ? '<div class="pack ' + packClass + '">' + packLabel + '</div>' : '') +
         '<div class="sectors" style="grid-template-columns:' + sectorCols + '">' + sectors + '</div>' +
-        '<div class="footer">' + (s.fuelLevel || 0).toFixed(1) + ' L \u00b7 ' + Math.round(s.speed || 0) + '</div>' +
+        '<div class="footer">' + (s.fuelLevel || 0).toFixed(1) + ' L \u00b7 ' + Math.round((s.speed || 0) * 3.6) + ' km/h</div>' +
       '</div>';
     }
 
@@ -380,3 +428,40 @@ const VR_HUD_HTML: &str = r#"<!DOCTYPE html>
 </body>
 </html>
 "#;
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    #[test]
+    fn only_loopback_hosts_are_served() {
+        let req = |host: &str| format!("GET /api/live HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        assert!(host_is_loopback(&req("127.0.0.1:17342")));
+        assert!(host_is_loopback(&req("localhost")));
+        assert!(host_is_loopback("GET / HTTP/1.0\r\n\r\n"));
+        assert!(!host_is_loopback(&req("evil.example:17342")));
+    }
+
+    #[test]
+    fn slow_request_is_answered_without_cors() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut server = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(_) => thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        let handler = thread::spawn(move || handle_connection(&mut server, &LiveService::new()));
+        thread::sleep(Duration::from_millis(50));
+        client.write_all(b"GET /api/health HTTP/1.1\r\n").unwrap();
+        thread::sleep(Duration::from_millis(50));
+        client.write_all(b"Host: 127.0.0.1\r\n\r\n").unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        handler.join().unwrap().unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        assert!(!response.contains("Access-Control"));
+    }
+}

@@ -36,6 +36,7 @@ export const THEME_CSS_VARS: Record<keyof ThemeColors, string> = {
   fast: "--color-fast",
   slow: "--color-slow",
   warning: "--color-warning",
+  sessionBest: "--color-session-best",
   candidate: "--color-candidate",
   reference: "--color-reference",
   delta: "--color-delta",
@@ -62,7 +63,7 @@ export const THEME_CSS_VARS: Record<keyof ThemeColors, string> = {
 /** Extra chrome tokens not exposed via {@link ThemeColors} / charts. */
 const SURFACE_HOVER = "--color-surface-hover";
 
-const DEFAULT_SURFACE_HOVER = "#1e2432";
+const DEFAULT_SURFACE_HOVER = "#1f232b";
 
 /**
  * Deuteranopia-first palette (Okabe–Ito inspired): strong amber mid-band vs
@@ -84,6 +85,7 @@ const COLORBLIND_SAFE_COLORS: ThemeColors = {
   fast: "#009e73",
   slow: "#0072b2",
   warning: "#ffbf00",
+  sessionBest: "#cc79a7",
   // Compare: vivid azure cand vs high-L yellow ref (swapped per Jacob).
   candidate: "#00aaff",
   reference: "#fff200",
@@ -128,6 +130,7 @@ const HIGH_CONTRAST_COLORS: ThemeColors = {
   fast: "#00e676",
   slow: "#ff1744",
   warning: "#ffc400",
+  sessionBest: "#c58cff",
   candidate: "#66b3ff",
   // Warm orange ref — distinct from mid Δ Best amber (#ffc400); not session/pedal yellows.
   reference: "#ff9100",
@@ -158,7 +161,7 @@ export const BUILTIN_THEMES: readonly BuiltinTheme[] = [
   {
     id: "default",
     name: "Default",
-    description: "Current dark telemetry palette.",
+    description: "Dark pit-wall palette with timing-screen purple and green.",
     colors: { ...DEFAULT_THEME_COLORS },
   },
   {

@@ -21,7 +21,6 @@ pub struct PaceRule {
     announced_sectors: HashSet<i32>,
     best_sector_ms: HashMap<i32, f64>,
     best_lap_ms: Option<f64>,
-    fuel_at_lap_start: Option<f32>,
     last_lap_seen: Option<f64>,
     pending_lap_plan: Option<SpeechPlan>,
     last_announced_position: Option<i32>,
@@ -34,19 +33,10 @@ impl PaceRule {
             announced_sectors: HashSet::new(),
             best_sector_ms: HashMap::new(),
             best_lap_ms: None,
-            fuel_at_lap_start: None,
             last_lap_seen: None,
             pending_lap_plan: None,
             last_announced_position: None,
         }
-    }
-
-    pub fn fuel_at_lap_start(&self) -> Option<f32> {
-        self.fuel_at_lap_start
-    }
-
-    pub fn take_fuel_lap_reset(&mut self) -> Option<f32> {
-        self.fuel_at_lap_start.take()
     }
 }
 
@@ -71,9 +61,6 @@ impl Rule for PaceRule {
                 if sector.completed && previously_announced.contains(&sector.sector_num) {
                     self.announced_sectors.insert(sector.sector_num);
                 }
-            }
-            if snap.lap > 0 && self.fuel_at_lap_start.is_none() {
-                self.fuel_at_lap_start = Some(snap.fuel_level);
             }
         }
 
@@ -112,7 +99,6 @@ impl Rule for PaceRule {
                     self.pending_lap_plan =
                         Some(wrap_with_radio(settings, SpeechPlan::sequence(units)));
                 }
-                self.fuel_at_lap_start = Some(snap.fuel_level);
             }
         }
     }

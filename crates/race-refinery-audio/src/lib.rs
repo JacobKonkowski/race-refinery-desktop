@@ -153,12 +153,22 @@ impl AudioCoachService {
 
         let service = Arc::clone(self);
         thread::spawn(move || {
-            if let Err(e) = run_audio_loop(service.clone(), live, token) {
+            if let Err(e) = run_audio_loop(service.clone(), live, token.clone()) {
                 tracing::warn!("Audio coach stopped: {e:#}");
             }
-            *service.active.lock() = false;
-            *service.cancel.lock() = None;
+            service.release(&token);
         });
+    }
+
+    /// Clear the running state when a worker ends, unless `stop` already did. A
+    /// cancelled token means the slot may belong to a newer worker.
+    fn release(&self, token: &CancellationToken) {
+        let mut slot = self.cancel.lock();
+        if !token.is_cancelled() {
+            token.cancel();
+            *slot = None;
+            *self.active.lock() = false;
+        }
     }
 
     pub fn last_message(&self) -> String {

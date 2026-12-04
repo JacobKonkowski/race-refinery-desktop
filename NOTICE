@@ -19,6 +19,11 @@ npm ls --all --parseable
 Maintainers should refresh NOTICE before each tagged release. Exact license texts
 for Apache-2.0 / MIT crates are available from crates.io / the package LICENSE files.
 
+## Bundled fonts
+
+Inter, Barlow Semi Condensed and JetBrains Mono are bundled from the `@fontsource`
+npm packages under the SIL Open Font License 1.1.
+
 ## Policy
 
 See `deny.toml` for the allowed license set enforced in CI via `cargo deny`.

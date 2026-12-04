@@ -1,8 +1,8 @@
 # Data model
 
-SQLite at `%LOCALAPPDATA%\race-refinery\` (see `storage/db.rs`). **`PRAGMA user_version = 11`**.
+SQLite at `%LOCALAPPDATA%\race-refinery\` (see `storage/db.rs`). **`PRAGMA user_version = 12`**.
 
-Opening a pre-v2 DB drops analysis tables (`sessions`, `laps`, `sectors`, `lap_traces`) and requires reimport. v2 → v11 are additive migrations (GPS, elapsed time, raw pedals, ABS, RPM, dynamics, tire pressures, traffic events, lap sets and categories), so existing sessions survive — new columns stay `NULL` until re-imported.
+Opening a pre-v2 DB drops analysis tables (`sessions`, `laps`, `sectors`, `lap_traces`) and requires reimport. v2 → v12 are additive migrations (GPS, elapsed time, raw pedals, ABS, RPM, dynamics, tire pressures, traffic events, lap sets and categories, track layouts), so existing sessions survive — new columns stay `NULL` until re-imported. Since v12 `sessions.track` includes the layout (`Daytona International Speedway - Oval`); rows with `track_layout_known = 0` are renamed on launch from their IBT when the file still exists.
 
 ## Tables
 

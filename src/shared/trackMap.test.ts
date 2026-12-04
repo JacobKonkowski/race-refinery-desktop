@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { outlineSlice } from "./trackMap";
 import {
   exaggerateLateral,
   hasRacingLine,
@@ -194,5 +195,25 @@ describe("startFinishSegment", () => {
 describe("toPathD", () => {
   it("emits an open path", () => {
     expect(toPathD([{ x: 0, y: 0 }, { x: 0.5, y: 1 }])).toBe("M 0.0000,0.0000 L 0.5000,1.0000");
+  });
+});
+
+describe("outlineSlice", () => {
+  const points = [
+    { pct: 0, x: 0, y: 0 },
+    { pct: 0.5, x: 1, y: 0 },
+    { pct: 0.9, x: 1, y: 1 },
+  ];
+
+  it("interpolates both ends and keeps the points between", () => {
+    expect(outlineSlice(points, 0.25, 0.7)).toEqual([
+      { x: 0.5, y: 0 },
+      { x: 1, y: 0 },
+      { x: 1, y: expect.closeTo(0.5) },
+    ]);
+  });
+
+  it("is empty for a backwards range", () => {
+    expect(outlineSlice(points, 0.7, 0.2)).toEqual([]);
   });
 });

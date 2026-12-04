@@ -1,37 +1,29 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
-  buildOpenKneeboardUrl,
-  checkVrHudHealth,
   getAudioCoachStatus,
   getLiveSnapshot,
   getLiveStatus,
-  getMonitorOverlayStatus,
-  getNativeVrStatus,
   getSettings,
-  getVrLayerDiagnostics,
-  getVrOverlayStatus,
-  installVrLayer,
   onLiveStatus,
   onLiveTelemetry,
-  openVrHudPreview,
   patchSettings,
-  recenterVr,
-  saveSettings,
   startAudioCoach,
   startDemoClock,
   startLiveMonitor,
-  startMonitorOverlay,
-  startVrOverlay,
   stopAudioCoach,
   stopDemoClock,
   stopLiveMonitor,
-  stopMonitorOverlay,
-  stopVrOverlay,
   testAudioCoach,
-  uninstallVrLayer,
 } from "../../shared/api";
-import { formatDelta, formatLapTime, formatLiters, formatTemp } from "../../shared/format";
-import { Slider } from "../../shared/Slider";
+import {
+  deltaClass,
+  formatDelta,
+  formatLapTime,
+  formatLiters,
+  formatSpeedKph,
+  formatTemp,
+} from "../../shared/format";
+import { navigateToFeature } from "../../shared/navigation";
 import { TierBadges } from "../../shared/TierBadges";
 import { showToast } from "../../shared/toast";
 import type {
@@ -39,19 +31,13 @@ import type {
   AudioCoachStatus,
   LiveSnapshot,
   LiveStatus,
-  MonitorOverlayStatus,
-  NativeVrStatus,
-  VrLayerDiagnostics,
-  VrOverlayStatus,
-  WidgetPlacement,
 } from "../../shared/types";
 import { useLapTrail } from "../../shared/useLapTrail";
 import { coachTestMessage } from "../../shared/voicePacks";
 import { useTrackMap } from "../../shared/useTrackMap";
+import { hasLiveData } from "../../widgets/format";
 import { CoachWidget, TrackMapWidget } from "../../widgets";
 import { SessionLeaderboard } from "./SessionLeaderboard";
-
-const VR_PREVIEW_URL = "http://127.0.0.1:17342/vr";
 
 function stateClass(state: LiveStatus["state"]): string {
   switch (state) {
@@ -90,30 +76,22 @@ export function LivePage() {
   const [snap, setSnap] = useState<LiveSnapshot | null>(null);
   const [running, setRunning] = useState(false);
   const [demoRunning, setDemoRunning] = useState(false);
-  const [vrStatus, setVrStatus] = useState<VrOverlayStatus | null>(null);
-  const [monitorStatus, setMonitorStatus] = useState<MonitorOverlayStatus | null>(null);
-  const [nativeVr, setNativeVr] = useState<NativeVrStatus | null>(null);
-  const [layerDiag, setLayerDiag] = useState<VrLayerDiagnostics | null>(null);
-  const [vrHudHealthy, setVrHudHealthy] = useState<boolean | null>(null);
   const [audioStatus, setAudioStatus] = useState<AudioCoachStatus | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      const [liveStatus, snapshot, vr, monitor, audio, cfg] = await Promise.all([
+      const [liveStatus, snapshot, audio, cfg] = await Promise.all([
         getLiveStatus(),
         getLiveSnapshot().catch(() => null),
-        getVrOverlayStatus().catch(() => null),
-        getMonitorOverlayStatus().catch(() => null),
         getAudioCoachStatus().catch(() => null),
         getSettings().catch(() => null),
       ]);
       setStatus(liveStatus);
-      setSnap(liveStatus.state === "connected" || snapshot ? snapshot : null);
+      // The backend always returns a snapshot; before any frame it is all zeros.
+      setSnap(liveStatus.state !== "disconnected" && hasLiveData(snapshot) ? snapshot : null);
       setRunning(liveStatus.state !== "disconnected");
-      setVrStatus(vr);
-      setMonitorStatus(monitor);
       setAudioStatus(audio);
       setSettings(cfg);
     } catch (e) {
@@ -131,6 +109,7 @@ export function LivePage() {
       onLiveStatus((payload) => {
         setStatus(payload);
         setRunning(payload.state !== "disconnected");
+        if (payload.state === "disconnected") setSnap(null);
       }),
     ]);
     const audioPoll = setInterval(() => {
@@ -141,56 +120,6 @@ export function LivePage() {
       unsubs.then((fns) => fns.forEach((fn) => fn())).catch(() => undefined);
     };
   }, [refresh]);
-
-  useEffect(() => {
-    if (!vrStatus?.active) {
-      setVrHudHealthy(null);
-      return;
-    }
-    let cancelled = false;
-    const poll = () => {
-      checkVrHudHealth()
-        .then((ok) => {
-          if (!cancelled) setVrHudHealthy(ok);
-        })
-        .catch(() => {
-          if (!cancelled) setVrHudHealthy(false);
-        });
-    };
-    poll();
-    const id = setInterval(poll, 3000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [vrStatus?.active]);
-
-  useEffect(() => {
-    if (!vrStatus?.active || vrStatus.mode !== "native") return;
-    const id = setInterval(() => {
-      getNativeVrStatus()
-        .then(setNativeVr)
-        .catch(() => undefined);
-    }, 2000);
-    return () => clearInterval(id);
-  }, [vrStatus?.active, vrStatus?.mode]);
-
-  const refreshLayerDiag = useCallback(async () => {
-    try {
-      setLayerDiag(await getVrLayerDiagnostics());
-    } catch {
-      setLayerDiag(null);
-    }
-  }, []);
-
-  useEffect(() => {
-    refreshLayerDiag();
-  }, [refreshLayerDiag, vrStatus?.layerInstalled]);
-
-  const hudUrl =
-    settings && vrStatus?.hudUrl
-      ? buildOpenKneeboardUrl(settings, vrStatus.hudUrl.split("?")[0])
-      : vrStatus?.hudUrl ?? VR_PREVIEW_URL;
 
   const run = async (label: string, fn: () => Promise<void>) => {
     setError(null);
@@ -213,27 +142,6 @@ export function LivePage() {
     }
   };
 
-  const vrSaveTimer = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (vrSaveTimer.current !== null) window.clearTimeout(vrSaveTimer.current);
-    },
-    [],
-  );
-
-  // Only the coach slot's VR fields change here; desktop* stays with the monitor overlay.
-  const updateCoachVr = (patch: Partial<WidgetPlacement>) => {
-    if (!settings) return;
-    const widgets = settings.overlayLayout.widgets.map((w, i) => (i === 0 ? { ...w, ...patch } : w));
-    const next = { ...settings, overlayLayout: { ...settings.overlayLayout, widgets } };
-    setSettings(next);
-    if (vrSaveTimer.current !== null) window.clearTimeout(vrSaveTimer.current);
-    vrSaveTimer.current = window.setTimeout(() => {
-      saveSettings(next).catch((e) => showToast(`VR settings save failed: ${String(e)}`, "error"));
-    }, 150);
-  };
-
-  const coachPlacement = settings?.overlayLayout?.widgets?.[0];
   const fieldPace = settings?.overlayLayout?.fieldPaceMode ?? "best";
   const trackMap = useTrackMap(snap?.track);
   const lapTrail = useLapTrail(snap);
@@ -318,24 +226,30 @@ export function LivePage() {
                 </div>
               </div>
 
-              <div className="live-metrics panel">
-                <div className="panel-header">
-                  <h2>Metrics</h2>
-                </div>
+              <div className="live-hero">
+                <Hero label={`Lap ${snap.lap}`} value={formatLapTime(snap.lapTimeMs)} />
+                <Hero
+                  label="Δ best"
+                  value={formatDelta(snap.deltaToBestMs)}
+                  tone={deltaClass(snap.deltaToBestMs)}
+                />
+                <Hero label="Last" value={formatLapTime(snap.lastLapMs)} />
+                <Hero label="Best" value={formatLapTime(snap.bestLapMs)} tone="best-session" />
+                <Hero
+                  label="Position"
+                  value={snap.playerPosition != null ? `P${snap.playerPosition}` : "—"}
+                />
+                <Hero label="Fuel" value={formatLiters(snap.fuelLevel)} />
+              </div>
+
+              <div className="panel">
                 <div className="panel-body live-metrics-grid">
-                  <Metric label="Lap" value={String(snap.lap)} />
-                  <Metric label="Lap time" value={formatLapTime(snap.lapTimeMs)} />
-                  <Metric label="Last" value={formatLapTime(snap.lastLapMs)} />
-                  <Metric label="Best" value={formatLapTime(snap.bestLapMs)} />
-                  <Metric label="Δ Best" value={formatDelta(snap.deltaToBestMs)} />
-                  <Metric label="Fuel" value={formatLiters(snap.fuelLevel)} />
-                  <Metric label="Speed" value={`${Math.round(snap.speed)}`} />
-                  <Metric label="Pos" value={snap.playerPosition != null ? `P${snap.playerPosition}` : "—"} />
+                  <Metric label="Speed" value={`${formatSpeedKph(snap.speed)} km/h`} />
                   <Metric
                     label="Class"
                     value={snap.playerClassPosition != null ? `P${snap.playerClassPosition}` : "—"}
                   />
-                  <Metric label="Inc" value={String(snap.incidentCount)} />
+                  <Metric label="Incidents" value={String(snap.incidentCount)} />
                   <Metric label="LF" value={formatTemp(snap.lfTemp)} />
                   <Metric label="RF" value={formatTemp(snap.rfTemp)} />
                   <Metric label="LR" value={formatTemp(snap.lrTemp)} />
@@ -343,7 +257,6 @@ export function LivePage() {
                 </div>
               </div>
 
-              
               <div className="panel">
                 <div className="panel-header">
                   <h2>Track map</h2>
@@ -452,193 +365,28 @@ export function LivePage() {
 
           <div className="panel">
             <div className="panel-header">
-              <h2>Monitor overlays</h2>
+              <h2>Overlays</h2>
             </div>
             <div className="panel-body">
               <p className="muted small">
-                Always-on-top transparent windows for each enabled widget. Shared
-                enable flags; desktop placement uses <code>desktopX/Y/W/H</code>.
+                Monitor windows, the headset HUD and widget placement are on the Overlays page.
               </p>
-              <div className="btn-row">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() =>
-                    run(
-                      monitorStatus?.active ? "Stop monitor" : "Start monitor",
-                      monitorStatus?.active ? stopMonitorOverlay : startMonitorOverlay,
-                    )
-                  }
-                >
-                  {monitorStatus?.active ? "Stop monitor overlays" : "Start monitor overlays"}
-                </button>
-              </div>
-              <p className="muted small">{monitorStatus?.message || "Monitor overlay idle"}</p>
-              {monitorStatus?.windows?.length ? (
-                <p className="muted small">
-                  Open: {monitorStatus.windows.join(", ")}
-                </p>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="panel">
-            <div className="panel-header">
-              <h2>VR / HUD</h2>
-            </div>
-            <div className="panel-body">
-              <div className="btn-row">
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() =>
-                    run(layerDiag?.registered ? "Reinstall layer" : "Install layer", installVrLayer)
-                  }
-                >
-                  {layerDiag?.registered ? "Reinstall layer" : "Install VR layer"}
-                </button>
-                {layerDiag?.registered ? (
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    onClick={() => run("Uninstall layer", uninstallVrLayer)}
-                  >
-                    Uninstall
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() =>
-                    run(
-                      vrStatus?.active ? "Stop HUD" : "Start HUD",
-                      vrStatus?.active ? stopVrOverlay : startVrOverlay,
-                    )
-                  }
-                >
-                  {vrStatus?.active ? "Stop HUD" : "Start HUD"}
-                </button>
-                {vrStatus?.active ? (
-                  <button
-                    type="button"
-                    className="btn"
-                    title="Re-anchor world-locked widgets in front of your current head position"
-                    onClick={() => run("Recenter", recenterVr)}
-                  >
-                    Recenter
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() =>
-                    run("Open preview", async () => {
-                      try {
-                        await openVrHudPreview();
-                      } catch {
-                        window.open(VR_PREVIEW_URL, "_blank", "noopener,noreferrer");
-                      }
-                    })
-                  }
-                >
-                  Browser preview
-                </button>
-              </div>
-              <p className="muted small">
-                Preview URL: <code>{hudUrl || VR_PREVIEW_URL}</code>
-              </p>
-              {vrHudHealthy === true && (
-                <span className="vr-health-pill vr-health-ok">HUD server ready</span>
-              )}
-              {vrHudHealthy === false && (
-                <span className="vr-health-pill vr-health-err">HUD server not responding</span>
-              )}
-
-              {coachPlacement ? (
-                <div className="vr-sliders">
-                  <h3>Coach in headset</h3>
-                  <Slider
-                    label="Size"
-                    value={coachPlacement.vrScale}
-                    min={0.25}
-                    max={1.25}
-                    step={0.05}
-                    format={(v) => `${v.toFixed(2)}×`}
-                    onChange={(v) => updateCoachVr({ vrScale: v })}
-                  />
-                  <Slider
-                    label="Opacity"
-                    value={coachPlacement.vrOpacity}
-                    min={0.2}
-                    max={1}
-                    step={0.05}
-                    format={(v) => `${Math.round(v * 100)}%`}
-                    onChange={(v) => updateCoachVr({ vrOpacity: v })}
-                  />
-                  <Slider
-                    label="Height"
-                    value={coachPlacement.vrOffsetY}
-                    min={-0.4}
-                    max={0.4}
-                    step={0.02}
-                    format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} m`}
-                    onChange={(v) => updateCoachVr({ vrOffsetY: v })}
-                  />
-                </div>
-              ) : null}
-
-              <div className="vr-checklist">
-                <h3>RaceLab-off checklist</h3>
-                <ul className="muted small">
-                  <li>Disable RaceLab VR (and other OpenXR API layers) before using Race Refinery native.</li>
-                  <li>Install the Race Refinery OpenXR layer once, then restart iRacing in OpenXR / VR mode.</li>
-                  <li>Only one implicit OpenXR layer stack should be active — two layers fight for compositing.</li>
-                  <li>Confirm layer diagnostics show ready, then Start HUD and verify the test-pattern quad.</li>
-                </ul>
-              </div>
-
-              <div className="vr-diag">
-                <h3>Diagnostics</h3>
-                <dl className="diag-grid">
-                  <dt>VR message</dt>
-                  <dd>{vrStatus?.message || "—"}</dd>
-                  <dt>Mode</dt>
-                  <dd>{vrStatus?.mode || "—"}</dd>
-                  <dt>Layer installed</dt>
-                  <dd>{String(vrStatus?.layerInstalled ?? layerDiag?.registered ?? "—")}</dd>
-                  <dt>Layer ready</dt>
-                  <dd>{layerDiag ? String(layerDiag.ready) : "—"}</dd>
-                  <dt>DLL present</dt>
-                  <dd>{layerDiag ? String(layerDiag.dllPresent) : "—"}</dd>
-                  <dt>Compositor</dt>
-                  <dd>{nativeVr ? String(nativeVr.compositorActive) : "—"}</dd>
-                  <dt>Telemetry pub</dt>
-                  <dd>{nativeVr ? String(nativeVr.telemetryPublishing) : "—"}</dd>
-                  <dt>Write age</dt>
-                  <dd>
-                    {nativeVr?.writeAgeMs != null
-                      ? `${nativeVr.writeAgeMs} ms`
-                      : nativeVr?.lastFrameAgeMs != null
-                        ? `${nativeVr.lastFrameAgeMs} ms`
-                        : "—"}
-                  </dd>
-                  <dt>Overlay count</dt>
-                  <dd>{nativeVr != null ? String(nativeVr.overlayCount) : "—"}</dd>
-                  <dt>Last error</dt>
-                  <dd>{nativeVr?.lastError || "—"}</dd>
-                </dl>
-                {layerDiag && layerDiag.issues.length > 0 ? (
-                  <ul className="muted small">
-                    {layerDiag.issues.map((issue) => (
-                      <li key={issue}>{issue}</li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
+              <button type="button" className="btn" onClick={() => navigateToFeature("overlays")}>
+                Open Overlays
+              </button>
             </div>
           </div>
         </aside>
       </div>
+    </div>
+  );
+}
+
+function Hero({ label, value, tone = "" }: { label: string; value: string; tone?: string }) {
+  return (
+    <div>
+      <span className="live-hero-label">{label}</span>
+      <span className={`live-hero-value mono ${tone}`}>{value}</span>
     </div>
   );
 }

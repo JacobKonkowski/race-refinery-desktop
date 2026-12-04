@@ -30,7 +30,7 @@ export function InsightsStrip({ stats }: Props) {
   if (bullets.length === 0) return null;
 
   return (
-    <div className="insights-strip panel">
+    <div className="insights-strip">
       <div className="insights-label">Insights</div>
       <ul>
         {bullets.map((b) => (

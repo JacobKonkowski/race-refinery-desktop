@@ -150,6 +150,30 @@ impl VrOverlayService {
         };
     }
 
+    /// Clear the running state when a worker ends on its own. A cancelled token was
+    /// already taken by `stop`, so the slot may belong to a newer run. Cancelling
+    /// also ends the browser preview that shares the token.
+    fn release(&self, token: &CancellationToken) {
+        let mut slot = self.cancel.lock();
+        if !token.is_cancelled() {
+            token.cancel();
+            *slot = None;
+        }
+    }
+
+    /// Show a worker's error unless it was stopped (a newer run owns the status).
+    fn report_failure(&self, token: &CancellationToken, msg: String) {
+        tracing::warn!("{msg}");
+        let _slot = self.cancel.lock();
+        if token.is_cancelled() {
+            return;
+        }
+        *self.last_error.lock() = Some(msg.clone());
+        let mut status = self.status.lock();
+        status.message = msg;
+        status.active = false;
+    }
+
     /// Start the in-headset HUD in the mode selected by `settings.vr_mode`.
     pub fn start(self: &Arc<Self>, live: Arc<LiveService>, settings: AppSettings) {
         if self.is_active() {
@@ -179,13 +203,10 @@ impl VrOverlayService {
         };
         let service = Arc::clone(self);
         thread::spawn(move || {
-            if let Err(e) = hud_server::run_hud_server(service.clone(), live, token, true) {
-                let msg = format!("HUD server error: {e:#}");
-                *service.last_error.lock() = Some(msg.clone());
-                service.status.lock().message = msg;
-                service.status.lock().active = false;
+            if let Err(e) = hud_server::run_hud_server(service.clone(), live, token.clone(), true) {
+                service.report_failure(&token, format!("HUD server error: {e:#}"));
             }
-            *service.cancel.lock() = None;
+            service.release(&token);
         });
     }
 
@@ -223,13 +244,10 @@ impl VrOverlayService {
 
         let service = Arc::clone(self);
         thread::spawn(move || {
-            if let Err(e) = run_native_loop(service.clone(), live, settings, token) {
-                let msg = format!("Native VR error: {e:#}");
-                *service.last_error.lock() = Some(msg.clone());
-                service.status.lock().message = msg;
-                service.status.lock().active = false;
+            if let Err(e) = run_native_loop(service.clone(), live, settings, token.clone()) {
+                service.report_failure(&token, format!("Native VR error: {e:#}"));
             }
-            *service.cancel.lock() = None;
+            service.release(&token);
         });
     }
 }

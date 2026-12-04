@@ -51,6 +51,7 @@ impl RaceEngine {
         }
 
         self.maybe_reset_session(snap);
+        self.rules.fuel.observe(snap);
         let fuel_per_lap = self.rules.fuel.fuel_per_lap().to_vec();
         let ctx = RaceContext::new(snap, &self.session_meta, &fuel_per_lap);
 
@@ -172,6 +173,40 @@ mod tests {
         let intro2 = engine.poll(&snap, &settings());
         assert!(intro2.is_some());
         assert!(intro2.unwrap().1.display_text().contains("[intro_online]"));
+    }
+
+    #[test]
+    fn fuel_per_lap_recorded_at_the_line() {
+        let mut engine = RaceEngine::new();
+        let s = settings();
+        let mut snap = base_snapshot();
+        // Joined mid-lap: lap 1 is partial and must not count.
+        for (lap, fuel) in [(1, 40.0), (2, 39.0), (2, 38.0), (3, 36.5), (4, 34.0)] {
+            snap.lap = lap;
+            snap.fuel_level = fuel;
+            engine.poll(&snap, &s);
+        }
+        assert_eq!(engine.rules.fuel.fuel_per_lap(), [2.5, 2.5]);
+    }
+
+    #[test]
+    fn pit_laps_do_not_count_towards_fuel_per_lap() {
+        let mut engine = RaceEngine::new();
+        let s = settings();
+        let mut snap = base_snapshot();
+        for (lap, fuel, pit) in [
+            (1, 40.0, false),
+            (2, 38.0, false),
+            (2, 37.0, true),
+            (3, 36.0, false),
+            (4, 33.5, false),
+        ] {
+            snap.lap = lap;
+            snap.fuel_level = fuel;
+            snap.on_pit_road = pit;
+            engine.poll(&snap, &s);
+        }
+        assert_eq!(engine.rules.fuel.fuel_per_lap(), [2.5]);
     }
 
     #[test]

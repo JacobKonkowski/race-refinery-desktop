@@ -54,7 +54,7 @@ Start with [ARCHITECTURE.md](ARCHITECTURE.md) for the system map.
 - IPC JSON uses **camelCase** (`serde(rename_all = "camelCase")`)
 - TypeScript types in `src/shared/types.ts` mirror Rust structs
 - Prefer `cargo test --manifest-path src-tauri/Cargo.toml --lib` for unit tests
-- Do not edit `.cursor/plans/*.plan.md` in PRs unless explicitly asked
+- AI-assisted work follows the workflow in [CLAUDE.md](../CLAUDE.md); its plan files (`docs/plans/`) are local and not committed
 
 ---
 

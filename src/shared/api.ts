@@ -23,6 +23,7 @@ import type {
   McpStatus,
   MonitorOverlayStatus,
   NativeVrStatus,
+  PersonalBest,
   CategoryMatch,
   CategoryRule,
   LapCategory,
@@ -30,6 +31,7 @@ import type {
   LapSetSummary,
   LibrarySession,
   SetLap,
+  SessionDebrief,
   SessionDetail,
   SessionSummary,
   TrackOutline,
@@ -129,6 +131,16 @@ export async function cornerConsistency(
   lapIds: number[],
 ): Promise<CornerConsistency[]> {
   return invoke("corner_consistency", { referenceLapId, lapIds });
+}
+
+/** Where a typical clean lap lost time; `null` without a pace-eligible lap. */
+export async function sessionDebrief(sessionId: number): Promise<SessionDebrief | null> {
+  return invoke("session_debrief", { sessionId });
+}
+
+/** Personal bests per track and car, most recently driven first. */
+export async function listPersonalBests(): Promise<PersonalBest[]> {
+  return invoke("list_personal_bests");
 }
 
 export async function importIbt(path: string): Promise<string> {

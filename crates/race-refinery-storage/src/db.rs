@@ -1,8 +1,8 @@
 //! SQLite storage. Persists [`AnalyzedSession`] products and serves read models.
 //!
-//! Schema is versioned via `PRAGMA user_version`. Current schema is **v11**.
+//! Schema is versioned via `PRAGMA user_version`. Current schema is **v12**.
 //! Versions older than 2 are wiped once (pre-v2 had incompatible lap taxonomy);
-//! upgrades from v2 onward use incremental migrations (v3 GPS … v11 lap sets).
+//! upgrades from v2 onward use incremental migrations (v3 GPS … v12 track layouts).
 //! Full wipe remains available via the explicit `clear_database` debug command only.
 
 use anyhow::{Context, Result};
@@ -16,7 +16,7 @@ use race_refinery_analysis::{
 
 use super::models::*;
 
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     session_date TEXT NOT NULL DEFAULT '',
     lap_count INTEGER NOT NULL DEFAULT 0,
     best_lap_ms REAL,
-    imported_at TEXT NOT NULL
+    imported_at TEXT NOT NULL,
+    track_layout_known INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS laps (
@@ -137,7 +138,12 @@ impl Database {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(&path).context("open sqlite database")?;
+        Self::open_at(&path)
+    }
+
+    /// Open (and migrate) a database file outside the default location.
+    pub fn open_at(path: &std::path::Path) -> Result<Self> {
+        let conn = Connection::open(path).context("open sqlite database")?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
         )?;
@@ -222,6 +228,16 @@ impl Database {
                 }
             }
             // v10 sparse traffic and v11 lap sets / categories (tables created by SCHEMA above).
+            // v12 marks sessions whose `track` includes the layout. Older rows stay 0
+            // until the layout is backfilled from their IBT.
+            if version < 12 {
+                add_column_if_missing(
+                    conn,
+                    "sessions",
+                    "track_layout_known",
+                    "INTEGER NOT NULL DEFAULT 0",
+                )?;
+            }
             if version < SCHEMA_VERSION {
                 conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             }
@@ -278,14 +294,135 @@ impl Database {
         file_hash: &str,
         session: &AnalyzedSession,
     ) -> Result<i64> {
+        let tx = self.conn.unchecked_transaction()?;
+        let session_id = Self::insert_session_rows(&tx, ibt_path, file_hash, session)?;
+        tx.commit()?;
+        Ok(session_id)
+    }
+
+    /// Replace a session with a fresh analysis of its IBT, in one transaction.
+    ///
+    /// Any failure leaves the old session untouched. Saved-set memberships move to
+    /// the re-analyzed laps that match by sub-session and iRacing lap number.
+    pub fn replace_session(
+        &self,
+        session_id: i64,
+        ibt_path: &str,
+        file_hash: &str,
+        session: &AnalyzedSession,
+    ) -> Result<i64> {
+        let tx = self.conn.unchecked_transaction()?;
+        let members = {
+            let mut stmt = tx.prepare(
+                "SELECT m.set_id, m.position, l.session_num, l.iracing_lap, l.lap_number
+                 FROM lap_set_members m JOIN laps l ON l.id = m.lap_id
+                 WHERE l.session_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![session_id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i32>(1)?,
+                    row.get::<_, i32>(2)?,
+                    row.get::<_, i32>(3)?,
+                    row.get::<_, i32>(4)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
+        let new_id = Self::insert_session_rows(&tx, ibt_path, file_hash, session)?;
+        for (set_id, position, session_num, iracing_lap, lap_number) in members {
+            // An active reset can repeat an iRacing lap number; prefer the same ordinal.
+            let lap_id: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM laps
+                     WHERE session_id = ?1 AND session_num = ?2 AND iracing_lap = ?3
+                     ORDER BY (lap_number = ?4) DESC, id LIMIT 1",
+                    params![new_id, session_num, iracing_lap, lap_number],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(lap_id) = lap_id {
+                tx.execute(
+                    "INSERT OR IGNORE INTO lap_set_members (set_id, lap_id, position)
+                     VALUES (?1, ?2, ?3)",
+                    params![set_id, lap_id, position],
+                )?;
+            }
+        }
+        Self::sync_set_tracks(&tx, new_id, &session.track)?;
+        tx.commit()?;
+        Ok(new_id)
+    }
+
+    /// Sessions imported before layouts were part of `track`: `(id, ibt_path)`.
+    pub fn sessions_missing_layout(&self) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, ibt_path FROM sessions WHERE track_layout_known = 0")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    /// Store a session's layout-qualified track name.
+    pub fn set_session_track(&self, session_id: i64, track: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE sessions SET track = ?1, track_layout_known = 1 WHERE id = ?2",
+            params![track, session_id],
+        )?;
+        Self::sync_set_tracks(&tx, session_id, track)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Rename sets holding this session's laps once all their laps agree on `track`.
+    fn sync_set_tracks(conn: &Connection, session_id: i64, track: &str) -> Result<()> {
+        conn.execute(
+            "UPDATE lap_sets SET track = ?1
+             WHERE id IN (
+                 SELECT m.set_id FROM lap_set_members m
+                 JOIN laps l ON l.id = m.lap_id WHERE l.session_id = ?2
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM lap_set_members m
+                 JOIN laps l ON l.id = m.lap_id
+                 JOIN sessions s ON s.id = l.session_id
+                 WHERE m.set_id = lap_sets.id AND s.track <> ?1
+             )",
+            params![track, session_id],
+        )?;
+        Ok(())
+    }
+
+    /// A session's fastest pace-eligible lap.
+    pub fn best_lap_id(&self, session_id: i64) -> Result<Option<i64>> {
+        self.conn
+            .query_row(
+                "SELECT id FROM laps
+                 WHERE session_id = ?1 AND pace_eligible = 1 AND lap_time_ms IS NOT NULL
+                 ORDER BY lap_time_ms LIMIT 1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    fn insert_session_rows(
+        tx: &Connection,
+        ibt_path: &str,
+        file_hash: &str,
+        session: &AnalyzedSession,
+    ) -> Result<i64> {
         let imported_at = chrono::Utc::now().to_rfc3339();
         let best_lap_ms = session.best_lap_ms();
         let lap_count = session.laps.len() as i32;
 
-        let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO sessions (ibt_path, file_hash, track, car, session_date, lap_count, best_lap_ms, imported_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO sessions (ibt_path, file_hash, track, car, session_date, lap_count, best_lap_ms, imported_at, track_layout_known)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
             params![
                 ibt_path,
                 file_hash,
@@ -381,11 +518,6 @@ impl Database {
             }
         }
 
-        drop(lap_stmt);
-        drop(sector_stmt);
-        drop(trace_stmt);
-        drop(traffic_stmt);
-        tx.commit()?;
         Ok(session_id)
     }
 
@@ -456,6 +588,79 @@ impl Database {
             });
         }
         Ok(library)
+    }
+
+    /// Personal bests per track and car, most recently driven first. Only
+    /// pace-eligible laps count.
+    pub fn list_personal_bests(&self) -> Result<Vec<PersonalBest>> {
+        use std::collections::BTreeMap;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT id, ibt_path, track, car, session_date, lap_count, best_lap_ms, imported_at
+             FROM sessions WHERE track <> '' ORDER BY session_date, id",
+        )?;
+        let sessions = stmt
+            .query_map([], row_to_session_summary)?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut groups: BTreeMap<(String, String), PersonalBest> = BTreeMap::new();
+        let mut sector_laps: BTreeMap<(String, String), Vec<Vec<SectorTime>>> = BTreeMap::new();
+        for session in sessions {
+            let mut laps = self.load_lap_summaries(session.id)?;
+            apply_lap_display_cleanup(&mut laps);
+            laps.retain(|l| l.pace_eligible);
+            let Some((best_id, best_ms)) = laps
+                .iter()
+                .filter_map(|l| Some((l.id, l.lap_time_ms?)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+            else {
+                continue;
+            };
+            let key = (session.track.clone(), session.car.clone());
+            for lap in &laps {
+                let sectors = self.get_sectors(lap.id)?;
+                if lap.lap_time_ms.is_some_and(|t| covers_lap(&sectors, t)) {
+                    sector_laps.entry(key.clone()).or_default().push(sectors);
+                }
+            }
+            let entry = groups.entry(key).or_insert_with(|| PersonalBest {
+                track: session.track.clone(),
+                car: session.car.clone(),
+                best_lap_ms: best_ms,
+                lap_id: best_id,
+                session_id: session.id,
+                session_date: session.session_date.clone(),
+                theoretical_ms: None,
+                best_sectors: Vec::new(),
+                sessions: Vec::new(),
+            });
+            if best_ms < entry.best_lap_ms {
+                entry.best_lap_ms = best_ms;
+                entry.lap_id = best_id;
+                entry.session_id = session.id;
+                entry.session_date = session.session_date.clone();
+            }
+            entry.sessions.push(SessionBest {
+                session_id: session.id,
+                session_date: session.session_date,
+                best_lap_ms: best_ms,
+            });
+        }
+
+        let mut out: Vec<PersonalBest> = groups
+            .into_iter()
+            .map(|(key, mut pb)| {
+                pb.best_sectors = best_sectors(sector_laps.get(&key).map_or(&[][..], |v| v));
+                if !pb.best_sectors.is_empty() {
+                    let sum: f64 = pb.best_sectors.iter().map(|s| s.time_ms).sum();
+                    pb.theoretical_ms = Some(sum.min(pb.best_lap_ms));
+                }
+                pb
+            })
+            .collect();
+        let last = |pb: &PersonalBest| pb.sessions.last().map(|s| s.session_date.clone());
+        out.sort_by_key(|pb| std::cmp::Reverse(last(pb)));
+        Ok(out)
     }
 
     pub fn get_session(&self, session_id: i64) -> Result<Option<SessionDetail>> {
@@ -1035,6 +1240,33 @@ fn apply_set_deltas(laps: &mut [LapSummary]) {
     }
 }
 
+/// Whether a lap's sectors add up to its lap time (none missing).
+fn covers_lap(sectors: &[SectorTime], lap_time_ms: f64) -> bool {
+    let sum: f64 = sectors.iter().map(|s| s.time_ms).sum();
+    !sectors.is_empty() && (sum - lap_time_ms).abs() <= lap_time_ms * 0.01
+}
+
+/// Fastest time per sector over laps that share the most common sector layout.
+fn best_sectors(laps: &[Vec<SectorTime>]) -> Vec<SectorTime> {
+    let mut counts = std::collections::BTreeMap::<usize, usize>::new();
+    for lap in laps {
+        *counts.entry(lap.len()).or_default() += 1;
+    }
+    let Some((&len, _)) = counts.iter().max_by_key(|(_, n)| **n) else {
+        return Vec::new();
+    };
+    let mut best: Vec<SectorTime> = Vec::new();
+    for lap in laps.iter().filter(|l| l.len() == len) {
+        for s in lap {
+            match best.iter_mut().find(|b| b.sector_num == s.sector_num) {
+                Some(b) => b.time_ms = b.time_ms.min(s.time_ms),
+                None => best.push(s.clone()),
+            }
+        }
+    }
+    best
+}
+
 fn best_pace_eligible_ms(laps: &[LapSummary]) -> Option<f64> {
     laps.iter()
         .filter(|l| l.pace_eligible)
@@ -1155,6 +1387,157 @@ mod tests {
         db.delete_session(spa).unwrap();
         let after = db.get_lap_set(id).unwrap().unwrap();
         assert!(after.laps.is_empty());
+    }
+
+    #[test]
+    fn personal_bests_span_sessions_and_ignore_partial_sectors() {
+        let db = Database::open_in_memory().unwrap();
+        let first = insert_outing(&db, "a.ibt", "Spa", "Ferrari", "2026-04-01T00:00:00+00:00");
+        let second = insert_outing(&db, "b.ibt", "Spa", "Ferrari", "2026-04-02T00:00:00+00:00");
+        let other = insert_outing(&db, "c.ibt", "Spa", "Porsche", "2026-04-03T00:00:00+00:00");
+        let sectors = |lap: i64, times: &[f64]| {
+            for (i, t) in times.iter().enumerate() {
+                db.conn
+                    .execute(
+                        "INSERT INTO sectors (lap_id, sector_num, time_ms) VALUES (?1, ?2, ?3)",
+                        params![lap, i as i64 + 1, t],
+                    )
+                    .unwrap();
+            }
+        };
+        let old = insert_lap(&db, first, 1, 90_000.0, true);
+        sectors(old, &[29_000.0, 61_000.0]);
+        let best = insert_lap(&db, second, 1, 89_500.0, true);
+        sectors(best, &[29_500.0, 60_000.0]);
+        // A lap missing its second sector must not produce a short total.
+        let partial = insert_lap(&db, second, 2, 91_000.0, true);
+        sectors(partial, &[20_000.0]);
+        insert_lap(&db, second, 3, 80_000.0, false);
+        insert_lap(&db, other, 1, 95_000.0, true);
+
+        let bests = db.list_personal_bests().unwrap();
+        assert_eq!(bests.len(), 2);
+        assert_eq!(bests[0].car, "Porsche");
+        assert_eq!(bests[0].theoretical_ms, None);
+        let ferrari = &bests[1];
+        assert_eq!(ferrari.best_lap_ms, 89_500.0);
+        assert_eq!((ferrari.lap_id, ferrari.session_id), (best, second));
+        assert_eq!(ferrari.theoretical_ms, Some(89_000.0));
+        let trend: Vec<f64> = ferrari.sessions.iter().map(|s| s.best_lap_ms).collect();
+        assert_eq!(trend, [90_000.0, 89_500.0]);
+    }
+
+    fn set_track(db: &Database) -> String {
+        db.conn
+            .query_row("SELECT track FROM lap_sets", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn analyzed(track: &str, lap_numbers: &[i32]) -> AnalyzedSession {
+        use race_refinery_analysis::{analyze_session, RawFrame, SessionMeta};
+        let mut frames = Vec::new();
+        for &lap in lap_numbers {
+            for i in 0..100 {
+                frames.push(RawFrame {
+                    lap,
+                    lap_dist_pct: i as f32 / 100.0,
+                    speed: 50.0,
+                    session_time: f64::from(lap) * 100.0 + f64::from(i),
+                    ..RawFrame::default()
+                });
+            }
+        }
+        let meta = SessionMeta {
+            track: track.into(),
+            car: "Ferrari".into(),
+            session_date: "2026-04-01T00:00:00+00:00".into(),
+            sector_boundaries: Vec::new(),
+            session_labels: Default::default(),
+        };
+        analyze_session(frames, &meta)
+    }
+
+    #[test]
+    fn replacing_a_session_keeps_set_members_and_renames_the_set() {
+        let db = Database::open_in_memory().unwrap();
+        let old = insert_outing(&db, "a.ibt", "Daytona", "Ferrari", "2026-04-01");
+        let first = insert_lap(&db, old, 1, 90_000.0, true);
+        let second = insert_lap(&db, old, 2, 91_000.0, true);
+        let set = db
+            .save_lap_set(None, "Pace", "Daytona", &[second, first])
+            .unwrap();
+
+        let fresh = analyzed("Daytona - Oval", &[1, 2]);
+        assert_eq!(fresh.laps.len(), 2);
+        let new_id = db.replace_session(old, "a.ibt", "hash2", &fresh).unwrap();
+
+        let members: Vec<(i64, i32)> = db
+            .conn
+            .prepare(
+                "SELECT l.session_id, l.iracing_lap FROM lap_set_members m
+                 JOIN laps l ON l.id = m.lap_id WHERE m.set_id = ?1 ORDER BY m.position",
+            )
+            .unwrap()
+            .query_map(params![set], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(members, vec![(new_id, 2), (new_id, 1)]);
+        assert_eq!(set_track(&db), "Daytona - Oval");
+    }
+
+    #[test]
+    fn failed_replace_leaves_the_old_session() {
+        let db = Database::open_in_memory().unwrap();
+        let old = insert_outing(&db, "a.ibt", "Spa", "Ferrari", "2026-04-01");
+        insert_outing(&db, "b.ibt", "Spa", "Ferrari", "2026-04-01");
+        let lap = insert_lap(&db, old, 1, 90_000.0, true);
+        let set = db.save_lap_set(None, "Pace", "Spa", &[lap]).unwrap();
+
+        // `b.ibt` already exists, so the insert half fails on the unique path.
+        assert!(db
+            .replace_session(old, "b.ibt", "hash2", &analyzed("Spa", &[1]))
+            .is_err());
+        assert!(db.get_session(old).unwrap().is_some());
+        assert_eq!(db.get_lap_set(set).unwrap().unwrap().laps.len(), 1);
+    }
+
+    #[test]
+    fn layout_backfill_renames_sets_once_every_lap_agrees() {
+        let db = Database::open_in_memory().unwrap();
+        let a = insert_outing(&db, "a.ibt", "Daytona", "Ferrari", "2026-04-01");
+        let b = insert_outing(&db, "b.ibt", "Daytona", "Ferrari", "2026-04-02");
+        let la = insert_lap(&db, a, 1, 90_000.0, true);
+        let lb = insert_lap(&db, b, 1, 91_000.0, true);
+        db.save_lap_set(None, "Pace", "Daytona", &[la, lb]).unwrap();
+
+        assert_eq!(db.sessions_missing_layout().unwrap().len(), 2);
+        db.set_session_track(a, "Daytona - Oval").unwrap();
+        assert_eq!(set_track(&db), "Daytona");
+        db.set_session_track(b, "Daytona - Oval").unwrap();
+        assert_eq!(set_track(&db), "Daytona - Oval");
+        assert!(db.sessions_missing_layout().unwrap().is_empty());
+    }
+
+    #[test]
+    fn v11_databases_gain_the_layout_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                 id INTEGER PRIMARY KEY, ibt_path TEXT UNIQUE NOT NULL, file_hash TEXT NOT NULL,
+                 track TEXT NOT NULL DEFAULT '', imported_at TEXT NOT NULL
+             );
+             INSERT INTO sessions (ibt_path, file_hash, track, imported_at)
+             VALUES ('a.ibt', 'h', 'Spa', 'now');
+             PRAGMA user_version = 11;",
+        )
+        .unwrap();
+        Database::migrate(&conn).unwrap();
+        let db = Database { conn };
+        assert_eq!(
+            db.sessions_missing_layout().unwrap(),
+            vec![(1, "a.ibt".to_string())]
+        );
     }
 
     #[test]

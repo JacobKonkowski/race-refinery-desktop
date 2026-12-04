@@ -69,6 +69,7 @@ export function RecordTab({
 
   const captureRef = useRef<Capture>("idle");
   const releasedRef = useRef(false);
+  const abortedRef = useRef(false);
   const meterTimer = useRef<number | null>(null);
 
   const phrase = phrases.find((p) => p.key === selectedKey) ?? null;
@@ -125,6 +126,7 @@ export function RecordTab({
     const { pack: p, selectedKey: key, mic: device } = latest.current;
     if (p.readOnly || !key || captureRef.current !== "idle") return;
     releasedRef.current = false;
+    abortedRef.current = false;
     setCapture("starting");
     try {
       await startVoiceCapture(device);
@@ -135,6 +137,10 @@ export function RecordTab({
     }
     setCapture("recording");
     startMeter();
+    if (abortedRef.current) {
+      await abortTake();
+      return;
+    }
     if (releasedRef.current) await endTake();
   };
 
@@ -157,6 +163,26 @@ export function RecordTab({
         const next = nextMissingKey(shown, new Set(status.missing), key);
         if (next) setSelectedKey(next);
       }
+    } catch (e) {
+      showToast(String(e), "error");
+    } finally {
+      setCapture("idle");
+    }
+  };
+
+  // Once focus is lost the Space key-up never arrives, so drop the take instead of
+  // recording on (and later saving ambient sound over the clip).
+  const abortTake = async () => {
+    if (captureRef.current === "starting") {
+      abortedRef.current = true;
+      return;
+    }
+    if (captureRef.current !== "recording") return;
+    setCapture("saving");
+    stopMeter();
+    try {
+      await cancelVoiceCapture();
+      showToast("Recording cancelled: the window lost focus", "info");
     } catch (e) {
       showToast(String(e), "error");
     } finally {
@@ -245,9 +271,17 @@ export function RecordTab({
       e.preventDefault();
       void endTake();
     };
+    const onFocusLost = () => void abortTake();
+    const onVisibility = () => {
+      if (document.hidden) void abortTake();
+    };
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onFocusLost);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      window.removeEventListener("blur", onFocusLost);
+      document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
     };

@@ -40,7 +40,12 @@ Record telemetry in-car with **Alt+L**. Files land in `Documents\iRacing\telemet
 
 ## Features
 
-The UI is a feature shell with **Lap Library**, **Analyze**, **Live**, **Voice Studio**, and **Settings** (`src/features/registry.ts`).
+The UI is a feature shell with **Home**, **Analyze**, **Lap Library**, **Live**, **Overlays**, **Voice Studio**, and **Settings** (`src/features/registry.ts`).
+
+### Home
+
+- Debrief of the last session: best and theoretical lap, consistency, fuel, and the corners that cost the most with a likely cause
+- Personal bests per track and car with a trend, recent sessions, and a ready-to-drive checklist
 
 ### Lap Library
 
@@ -49,7 +54,8 @@ The UI is a feature shell with **Lap Library**, **Analyze**, **Live**, **Voice S
 
 ### Analyze (post-session)
 
-- Workspace for the session opened from Lap Library (no library sidebar)
+- Opens the newest session; switch from anywhere with Ctrl+K
+- Explicit A / B lap slots, time lost per corner, and traces with one shared cursor and zoom
 - Lap table with P/Q/R grouping, sectors, and `paceEligible` laps (official time, sim `_OK` flags, and near-full distance coverage)
 - Two-lap trace compare via `compare_laps`
 - Fuel / tire panels from stored lap facts

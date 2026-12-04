@@ -278,7 +278,12 @@ bool HudRenderer::DrawToSurface(IDXGISurface* surface, const RrOverlay& overlay,
     m_d2dContext->BeginDraw();
     m_d2dContext->Clear(D2D1::ColorF(0, 0, 0, 0));
     m_d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
-    (void)opacity;
+    // Group opacity: overlapping shapes must not show through each other.
+    const float alpha = opacity >= 0.0f && opacity < 1.0f ? opacity : 1.0f;
+    m_d2dContext->PushLayer(
+        D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_ALIASED,
+                               D2D1::IdentityMatrix(), alpha),
+        nullptr);
 
     switch (overlay.kind) {
         case RR_OVERLAY_STANDINGS: DrawStandings(snapshot, size.width, size.height); break;
@@ -289,6 +294,7 @@ bool HudRenderer::DrawToSurface(IDXGISurface* surface, const RrOverlay& overlay,
         default: DrawCoach(snapshot, size.width, size.height); break;
     }
 
+    m_d2dContext->PopLayer();
     const HRESULT hr = m_d2dContext->EndDraw();
     m_d2dContext->SetTarget(nullptr);
     return SUCCEEDED(hr);
@@ -444,7 +450,8 @@ void HudRenderer::DrawCoach(const RrSnapshot& s, float w, float h) {
 
     // Fuel + speed, small and centered at the bottom.
     wchar_t footer[64];
-    swprintf(footer, 64, L"%.1f L   ·   %d", s.fuel_level, static_cast<int>(s.speed));
+    swprintf(footer, 64, L"%.1f L   ·   %d km/h", s.fuel_level,
+             static_cast<int>(s.speed * 3.6f + 0.5f));
     DrawText(footer, m_label.Get(), {cx - 160.0f, h - 44.0f, cx + 160.0f, h - 18.0f},
              kGlowDim);
 }

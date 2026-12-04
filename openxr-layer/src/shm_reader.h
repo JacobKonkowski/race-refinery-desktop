@@ -15,6 +15,8 @@
 class ShmReader {
 public:
     ShmReader() = default;
+    ShmReader(const ShmReader&) = delete;  // owns the mapping handle and view
+    ShmReader& operator=(const ShmReader&) = delete;
 
     ~ShmReader() {
         if (m_view) {

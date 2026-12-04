@@ -6,7 +6,7 @@ dependency table and contributor playbook.
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│  React shell + features (Lap Library | Analyze | Live | Voice | Settings) │
+│  React shell + features (Home | Analyze | Live | Overlays | …)            │
 │  widgets catalog → monitor windows + VR HUD             │
 └─────────────┬───────────────────────────┬───────────────┘
               │ invoke / events           │
@@ -22,12 +22,14 @@ dependency table and contributor playbook.
 
 | Path | Role |
 |------|------|
-| `src/shell/` | AppShell, feature nav |
-| `src/features/registry.ts` | Lap Library, Analyze, Live, Voice Studio, Settings |
+| `src/shell/` | AppShell, left rail, session picker (Ctrl+K) |
+| `src/features/registry.ts` | Home, Analyze, Lap Library, Live, Overlays, Voice Studio, Settings |
 | `src/features/analyze/` | Post-session UI |
 | `src/features/live/` | Live / coach / monitor / VR controls |
 | `src/features/voice-studio/` | Record and preview coach voice packs |
-| `src/features/settings/` | VR placement, recenter bindings, audio coach and voice pack picker |
+| `src/features/settings/` | MCP, appearance, audio coach and voice pack picker |
+| `src/features/overlays/` | Monitor layout editor, VR placement, OpenXR layer, recenter bindings |
+| `src/features/home/` | Last-session debrief, personal bests, ready-to-drive checks |
 | `src/shared/` | api, types, format, toast, i18n, navigation (`navigateToFeature`) |
 | `src/widgets/` | Shared presentational widgets |
 | `src/monitor/` | Monitor window entry (when present) |

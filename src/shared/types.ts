@@ -246,6 +246,60 @@ export interface CornerDelta {
   throttlePointDeltaM: number | null;
   candidate: CornerTechnique;
   reference: CornerTechnique;
+  /** What most likely cost the time; `null` when none was lost or nothing stands out. */
+  cause: CornerCause | null;
+}
+
+export type CornerCause =
+  | "earlyBrake"
+  | "lateBrake"
+  | "coasting"
+  | "lowMinSpeed"
+  | "lateThrottle";
+
+/** One corner of a session debrief: medians over clean laps minus the best lap. */
+export interface DebriefCorner {
+  number: number;
+  apexPct: number;
+  lapCount: number;
+  lossMs: number;
+  /** Negative = braked earlier. */
+  brakeOffsetM: number | null;
+  /** Positive = full throttle later. */
+  throttleOffsetM: number | null;
+  coastDeltaMs: number;
+  /** m/s; negative = slower at the apex. */
+  minSpeedDelta: number | null;
+  cause: CornerCause | null;
+}
+
+/** Where a typical clean lap lost time (`session_debrief`). */
+export interface SessionDebrief {
+  sessionId: number;
+  referenceLapId: number;
+  sessionNum: number;
+  /** Biggest loss first. */
+  corners: DebriefCorner[];
+}
+
+export interface SessionBest {
+  sessionId: number;
+  sessionDate: string;
+  bestLapMs: number;
+}
+
+/** Fastest laps and sectors for one track and car across every session. */
+export interface PersonalBest {
+  track: string;
+  car: string;
+  bestLapMs: number;
+  lapId: number;
+  sessionId: number;
+  sessionDate: string;
+  theoreticalMs: number | null;
+  bestSectors: SectorTime[];
+  /** Oldest first. */
+  sessions: SessionBest[];
 }
 
 /** How one lap drove one corner (driver pedals, own timeline). */

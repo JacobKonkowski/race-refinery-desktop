@@ -90,10 +90,27 @@ impl LiveService {
         if let Some(token) = self.demo_cancel.lock().take() {
             token.cancel();
         }
+        self.clear_session();
         *self.status.lock() = LiveStatus {
             state: LiveConnectionState::Disconnected,
             message: "Live monitor stopped".into(),
         };
+    }
+
+    /// Drop the last frame so a stopped or restarted monitor serves no stale data.
+    fn clear_session(&self) {
+        *self.snapshot.lock() = LiveSnapshot::default();
+        *self.session_meta.lock() = None;
+    }
+
+    /// Clear `slot` when a task ends on its own. A cancelled token was already taken
+    /// by whoever cancelled it, so the slot may hold a newer task's token.
+    fn release(slot: &Mutex<Option<CancellationToken>>, token: &CancellationToken) {
+        let mut slot = slot.lock();
+        if !token.is_cancelled() {
+            token.cancel();
+            *slot = None;
+        }
     }
 
     pub fn start(self: &Arc<Self>, app: AppHandle) {
@@ -106,6 +123,7 @@ impl LiveService {
         }
         let token = CancellationToken::new();
         *self.cancel.lock() = Some(token.clone());
+        self.clear_session();
         *self.status.lock() = LiveStatus {
             state: LiveConnectionState::WaitingForSession,
             message: "Connecting to iRacing...".into(),
@@ -113,8 +131,8 @@ impl LiveService {
 
         let service = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
-            Arc::clone(&service).run_loop(app, token).await;
-            *service.cancel.lock() = None;
+            Arc::clone(&service).run_loop(app, token.clone()).await;
+            Self::release(&service.cancel, &token);
         });
     }
 
@@ -137,6 +155,9 @@ impl LiveService {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             while !token.is_cancelled() {
                 interval.tick().await;
+                if token.is_cancelled() {
+                    break;
+                }
                 tick = tick.wrapping_add(1);
                 let t = tick as f64 * 0.1;
                 let lap = ((t / 90.0) as i32) + 1;
@@ -168,7 +189,7 @@ impl LiveService {
                 let _ = app.emit("live-telemetry", &snap);
                 let _ = app.emit("live-status", &status);
             }
-            *service.demo_cancel.lock() = None;
+            Self::release(&service.demo_cancel, &token);
         });
     }
 
@@ -177,6 +198,7 @@ impl LiveService {
             token.cancel();
         }
         if self.cancel.lock().is_none() {
+            self.clear_session();
             *self.status.lock() = LiveStatus {
                 state: LiveConnectionState::Disconnected,
                 message: "Demo clock stopped".into(),
@@ -385,6 +407,7 @@ impl LiveService {
                 }
                 frame = frame_stream.next() => {
                     match frame {
+                        Some(_) if cancel.is_cancelled() => {}
                         Some(f) => {
                             got_frame = true;
                             ever_got_frame = true;
@@ -425,7 +448,7 @@ impl LiveService {
                     }
                 }
                 _ = emit_tick.tick() => {
-                    if got_frame {
+                    if got_frame && !cancel.is_cancelled() {
                         let snap = self.snapshot.lock().clone();
                         let status = self.status.lock().clone();
                         let _ = app.emit("live-telemetry", &snap);
