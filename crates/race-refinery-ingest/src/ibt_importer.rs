@@ -10,6 +10,7 @@ use pitwall::schema::SessionInfoParser;
 use pitwall::SessionInfo;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tracing::info;
@@ -17,6 +18,8 @@ use tracing::info;
 use race_refinery_analysis::{
     analyze_session, events_for_lap, AnalyzedSession, SectorBoundary, SessionMeta,
 };
+
+use race_refinery_telemetry::track_identity;
 
 use super::frame_extractor::FastFrameExtractor;
 use super::traffic_sampler::TrafficSampler;
@@ -95,7 +98,7 @@ pub fn parse_ibt_file_fast(
 
     let session_info = parse_session_info(&reader, path)?;
     let meta = SessionMeta {
-        track: session_info.weekend_info.track_display_name.clone(),
+        track: session_track(&session_info),
         car: extract_car_name(&session_info),
         session_date: extract_session_date(path),
         sector_boundaries: extract_sectors(&session_info),
@@ -169,18 +172,51 @@ pub fn parse_ibt_file_fast(
 fn parse_session_info(reader: &IbtReader, path: &Path) -> Result<SessionInfo> {
     // iRacing writes this block as Windows-1252. Pitwall's readers decode it with
     // `from_utf8_lossy`, which turns ó and é into U+FFFD.
-    let data = std::fs::read(path)
-        .with_context(|| format!("re-read IBT for session YAML: {}", path.display()))?;
     let header = reader.header();
-    if header.session_info_offset < 0 || header.session_info_len <= 0 {
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("re-open IBT for session YAML: {}", path.display()))?;
+    read_session_info(
+        &mut file,
+        header.session_info_offset,
+        header.session_info_len,
+    )
+}
+
+/// Track identity (with layout) of an IBT, read without loading its telemetry.
+pub fn read_ibt_track(path: &Path) -> Result<String> {
+    // `irsdk_header`: sessionInfoLen is the fifth i32, sessionInfoOffset the sixth.
+    let mut file = std::fs::File::open(path)?;
+    let mut head = [0u8; 24];
+    file.read_exact(&mut head)?;
+    let int = |at: usize| i32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let info = read_session_info(&mut file, int(20), int(16))?;
+    let track = session_track(&info);
+    if track.is_empty() {
+        anyhow::bail!("IBT names no track");
+    }
+    Ok(track)
+}
+
+fn session_track(info: &SessionInfo) -> String {
+    let weekend = &info.weekend_info;
+    track_identity(
+        &weekend.track_display_name,
+        weekend.track_config_name.as_deref(),
+    )
+}
+
+fn read_session_info(file: &mut std::fs::File, offset: i32, len: i32) -> Result<SessionInfo> {
+    if offset < 0 || len <= 0 {
         anyhow::bail!("IBT contains no session info block");
     }
-    let start = header.session_info_offset as usize;
-    let end = start.saturating_add(header.session_info_len as usize);
-    if end > data.len() {
+    let (offset, len) = (offset as u64, len as u64);
+    if offset + len > file.metadata()?.len() {
         anyhow::bail!("session info block is outside the IBT");
     }
-    let yaml = decode_iracing_text(&data[start..end]);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut data = vec![0u8; len as usize];
+    file.read_exact(&mut data)?;
+    let yaml = decode_iracing_text(&data);
     if yaml.trim().is_empty() {
         anyhow::bail!("IBT session info block is empty");
     }
@@ -263,6 +299,26 @@ pub fn save_parsed_ibt(
         });
     }
     import_ibt_file(db, path, session, hash, elapsed_ms)
+}
+
+/// Replace an imported session with a fresh analysis (all or nothing).
+pub fn replace_parsed_ibt(
+    db: &race_refinery_storage::Database,
+    session_id: i64,
+    path: &Path,
+    session: AnalyzedSession,
+    hash: &str,
+    elapsed_ms: u128,
+) -> Result<ImportResult> {
+    let lap_count = session.laps.len();
+    let new_id = db.replace_session(session_id, &path.to_string_lossy(), hash, &session)?;
+    cache_track_map(&session);
+    Ok(ImportResult {
+        session_id: new_id,
+        lap_count,
+        elapsed_ms,
+        skipped: false,
+    })
 }
 
 /// Persist the session's generated outline for the track, keeping whichever
@@ -417,6 +473,16 @@ mod tests {
         }
         bytes.push(0);
         assert_eq!(decode_iracing_text(&bytes), INTERLAGOS);
+    }
+
+    /// Needs local IBTs: `cargo test -p race-refinery-ingest -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "reads the local telemetry folder"]
+    fn local_ibts_report_their_track() {
+        let dir = crate::default_telemetry_dir();
+        for path in super::scan_ibt_files(&dir).unwrap().iter().take(20) {
+            println!("{:?}", super::read_ibt_track(path).unwrap());
+        }
     }
 
     #[test]

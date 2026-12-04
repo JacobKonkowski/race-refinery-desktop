@@ -101,3 +101,36 @@ pub struct SessionMeta {
     /// Map of `SessionNum` -> human label (e.g. "Practice", "Race").
     pub session_labels: std::collections::HashMap<i32, String>,
 }
+
+/// Track identity used as a key for sessions, outlines and lap comparisons.
+///
+/// iRacing shares `TrackDisplayName` across layouts, so the configuration name is
+/// appended when the sim provides one (e.g. `Daytona International Speedway - Oval`).
+pub fn track_identity(display_name: &str, config_name: Option<&str>) -> String {
+    let name = display_name.trim();
+    match config_name.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(config) if name.is_empty() => config.to_string(),
+        Some(config) => format!("{name} - {config}"),
+        None => name.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod track_identity_tests {
+    use super::track_identity;
+
+    #[test]
+    fn layouts_of_one_track_stay_distinct() {
+        assert_eq!(track_identity("Daytona", Some("Oval")), "Daytona - Oval");
+        assert_eq!(
+            track_identity("Daytona", Some("Road Course")),
+            "Daytona - Road Course"
+        );
+    }
+
+    #[test]
+    fn single_layout_tracks_keep_their_name() {
+        assert_eq!(track_identity("Spa", None), "Spa");
+        assert_eq!(track_identity("Spa", Some("  ")), "Spa");
+    }
+}

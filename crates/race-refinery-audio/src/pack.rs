@@ -6,12 +6,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-use super::phrases::{phrases, Tier, RADIO_BEEP_KEY};
+use super::phrases::{is_pack_key, phrases, Tier, RADIO_BEEP_KEY};
 
 pub const PACK_FORMAT_VERSION: u32 = 1;
 /// Pack id of the bundled pack shipped with the app.
@@ -99,6 +99,16 @@ impl VoicePack {
         }
         let mut clips: BTreeMap<String, String> =
             read_json(&dir.join(MANIFEST_FILE))?.unwrap_or_default();
+        clips.retain(|key, rel| {
+            let ok = is_pack_key(key) && is_contained_wav(rel);
+            if !ok {
+                tracing::warn!(
+                    "voice pack {}: ignoring manifest entry '{key}'",
+                    dir.display()
+                );
+            }
+            ok
+        });
         let keys = phrases()
             .iter()
             .map(|p| p.key)
@@ -182,7 +192,7 @@ impl VoicePack {
     /// Destination for `key`'s clip. Errors for read-only packs and unknown keys.
     pub fn clip_file_for(&self, key: &str) -> anyhow::Result<PathBuf> {
         self.ensure_writable()?;
-        if !super::phrases::is_pack_key(key) {
+        if !is_pack_key(key) {
             anyhow::bail!("'{key}' is not a voice pack key");
         }
         Ok(self.dir.join(format!("{key}.wav")))
@@ -204,6 +214,16 @@ impl VoicePack {
         self.clips.remove(key);
         self.save()
     }
+}
+
+/// A manifest path that stays inside the pack folder. Packs are shared files, and
+/// clips get deleted, exported and cloned by path.
+fn is_contained_wav(rel: &str) -> bool {
+    let path = Path::new(rel);
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+        && !rel.contains(':')
+        && path.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
 fn default_name(kind: PackKind, dir: &Path) -> String {
@@ -487,6 +507,31 @@ mod tests {
         assert!(pack.clip_file_for("flag_green").is_ok());
         assert!(pack.clip_file_for("../evil").is_err());
         assert!(store.resolve("../escape").is_err());
+    }
+
+    #[test]
+    fn manifest_cannot_point_outside_the_pack() {
+        let store = store("escape");
+        let folder = store.user_root.parent().unwrap().join("shared");
+        fs::create_dir_all(folder.join("voice")).unwrap();
+        let outside = folder.parent().unwrap().join("outside.wav");
+        write_wav(&outside, 22_050, &[0.1; 100]);
+        write_wav(&folder.join("voice/one.wav"), 22_050, &[0.1; 100]);
+        let manifest = serde_json::json!({
+            "n5": outside.to_str().unwrap(),
+            "n6": "../outside.wav",
+            "n7": "voice/one.wav",
+            "n8": "notes.txt",
+        });
+        fs::write(folder.join(MANIFEST_FILE), manifest.to_string()).unwrap();
+
+        let mut pack = store.resolve(folder.to_str().unwrap()).unwrap();
+        assert_eq!(pack.clips.keys().collect::<Vec<_>>(), ["n7"]);
+        for key in ["n5", "n6", "n7"] {
+            pack.remove_clip(key).unwrap();
+        }
+        assert!(outside.is_file());
+        assert!(!folder.join("voice/one.wav").exists());
     }
 
     #[test]

@@ -23,8 +23,15 @@ function groupBySubsession(laps: LapSummary[]): Map<number, LapSummary[]> {
   return map;
 }
 
+/** A lap missing a sector would make a stitched lap come out too fast. */
+function coversLap(lap: LapSummary): boolean {
+  if (lap.lapTimeMs == null || lap.sectors.length === 0) return false;
+  const sum = lap.sectors.reduce((a, s) => a + s.timeMs, 0);
+  return Math.abs(sum - lap.lapTimeMs) <= lap.lapTimeMs * 0.01;
+}
+
 function theoreticalForGroup(laps: LapSummary[]): number | null {
-  const pace = laps.filter((l) => l.paceEligible);
+  const pace = laps.filter((l) => l.paceEligible && coversLap(l));
   if (pace.length === 0) return null;
   const bestBySector = new Map<number, number>();
   for (const lap of pace) {
@@ -36,7 +43,7 @@ function theoreticalForGroup(laps: LapSummary[]): number | null {
   if (bestBySector.size === 0) return null;
   let sum = 0;
   for (const t of bestBySector.values()) sum += t;
-  return sum;
+  return Math.min(sum, ...pace.map((l) => l.lapTimeMs ?? Infinity));
 }
 
 function stdev(values: number[]): number | null {
@@ -105,8 +112,15 @@ export function computeSessionStats(laps: LapSummary[]): SessionStats {
     if (w && (!weak || w.lossMs > weak.lossMs)) weak = w;
   }
 
-  const paceTimes = laps
-    .filter((l) => l.paceEligible && l.lapTimeMs != null)
+  // Practice and race pace differ, so spread only means something within one
+  // sub-session: the one holding the fastest lap.
+  const paceLaps = laps.filter((l) => l.paceEligible && l.lapTimeMs != null);
+  const fastest = paceLaps.reduce<LapSummary | null>(
+    (best, l) => (best == null || l.lapTimeMs! < best.lapTimeMs! ? l : best),
+    null,
+  );
+  const paceTimes = paceLaps
+    .filter((l) => l.sessionNum === fastest?.sessionNum)
     .map((l) => l.lapTimeMs!);
   const consistencyMs = stdev(paceTimes);
   const fuel = fuelOutlier(laps);
@@ -120,12 +134,4 @@ export function computeSessionStats(laps: LapSummary[]): SessionStats {
     fuelOutlierUsed: fuel?.fuelUsed ?? null,
     paceLapCount: paceTimes.length,
   };
-}
-
-/** Basename of an IBT path, truncated for the header. */
-export function truncateIbtName(path: string, max = 36): string {
-  const base = path.replace(/^.*[/\\]/, "") || path;
-  if (base.length <= max) return base;
-  const keep = Math.max(8, max - 1);
-  return `${base.slice(0, keep)}…`;
 }

@@ -5,7 +5,14 @@
 
 export type AnalyzeOpen =
   | { kind: "empty" }
-  | { kind: "session"; sessionId: number; candidateLapId: number | null; openSeq: number }
+  | {
+      kind: "session";
+      sessionId: number;
+      candidateLapId: number | null;
+      /** Corner to open on, as a lap fraction. */
+      focusPct: number | null;
+      openSeq: number;
+    }
   | {
       kind: "selection";
       lapIds: number[];
@@ -70,8 +77,12 @@ export function subscribeLibraryBag(listener: () => void): () => void {
   };
 }
 
-export function openSessionInAnalyze(sessionId: number, candidateLapId: number | null = null) {
-  setAnalyzeOpen({ kind: "session", sessionId, candidateLapId, openSeq: nextOpenSeq() });
+export function openSessionInAnalyze(
+  sessionId: number,
+  candidateLapId: number | null = null,
+  focusPct: number | null = null,
+) {
+  setAnalyzeOpen({ kind: "session", sessionId, candidateLapId, focusPct, openSeq: nextOpenSeq() });
 }
 
 export function openSelectionInAnalyze(

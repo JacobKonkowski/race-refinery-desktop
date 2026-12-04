@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::commands::AppState;
-use race_refinery_ingest::start_watcher;
+use race_refinery_ingest::{spawn_layout_backfill, start_watcher};
 use tauri::webview::PageLoadEvent;
 use tauri::Manager;
 
@@ -74,6 +74,7 @@ pub fn run() {
                 state.audio.set_clips_dir(dir);
             }
             start_watcher(app.handle().clone(), state.import.clone());
+            spawn_layout_backfill(state.import.clone());
             recenter::init(app.handle(), &state);
             {
                 let settings = state.settings.lock().clone();
@@ -108,6 +109,8 @@ pub fn run() {
             commands::get_lap_traces,
             commands::compare_laps,
             commands::corner_consistency,
+            commands::list_personal_bests,
+            commands::session_debrief,
             commands::import_ibt,
             commands::import_folder_cmd,
             commands::reimport_session_cmd,

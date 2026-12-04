@@ -12,6 +12,7 @@ import {
 import type { MapCamera } from "../shared/mapCamera";
 import {
   hasRacingLine,
+  outlineSlice,
   pedalSegments,
   pointAt,
   startFinishSegment,
@@ -23,8 +24,21 @@ import type { LiveSnapshot, TrackOutline, TrailSample } from "../shared/types";
 /** Zoom multiplier per wheel notch (~100 px of `deltaY`). */
 const WHEEL_ZOOM_PER_NOTCH = 1.25;
 
-/** `pedal` colors one lap by throttle/brake; `compare` draws racing line(s). */
-export type TrackMapMode = "pedal" | "compare";
+/**
+ * `pedal` colors one lap by throttle/brake; `compare` draws racing line(s);
+ * `loss` tints each corner by time gained or lost.
+ */
+export type TrackMapMode = "pedal" | "compare" | "loss";
+
+/** A stretch of the lap and the time gained (−) or lost (+) through it. */
+export interface MapDelta {
+  from: number;
+  to: number;
+  deltaMs: number;
+}
+
+/** Deltas under this stay untinted. */
+const LEVEL_MS = 20;
 
 interface Props {
   /** Cached outline for the current track; `null` until one is generated. */
@@ -36,6 +50,8 @@ interface Props {
   /** Lap to compare against (Analyze only). */
   referenceTraces?: TrailSample[] | null;
   mode?: TrackMapMode;
+  /** Corner time differences for `loss` mode. */
+  cornerDeltas?: MapDelta[];
   /** Lap fraction to mark, synced from chart hover. */
   highlightPct?: number | null;
   /** Scroll to zoom, drag to pan, double-click to reset (Analyze only). */
@@ -156,6 +172,7 @@ export function TrackMapWidget({
   candidateTraces,
   referenceTraces,
   mode = "pedal",
+  cornerDeltas,
   highlightPct,
   interactive = false,
   focusPct,
@@ -168,6 +185,17 @@ export function TrackMapWidget({
     referenceTraces ?? null,
     mode,
   );
+  const lossSegments = useMemo(() => {
+    if (!outline || !cornerDeltas) return [];
+    const worst = Math.max(LEVEL_MS, ...cornerDeltas.map((d) => Math.abs(d.deltaMs)));
+    return cornerDeltas
+      .filter((d) => Math.abs(d.deltaMs) >= LEVEL_MS)
+      .map((d) => ({
+        d: toPathD(outlineSlice(outline.points, d.from, d.to)),
+        tone: d.deltaMs > 0 ? "lost" : "gained",
+        opacity: 0.35 + 0.65 * (Math.abs(d.deltaMs) / worst),
+      }));
+  }, [outline, cornerDeltas]);
   const svgRef = useRef<SVGSVGElement>(null);
   const { camera, dragging, handlers, reset } = useMapCamera(
     svgRef,
@@ -229,6 +257,14 @@ export function TrackMapWidget({
             key={`pedal-${i}`}
             className={`pw-trackmap-pedal ${seg.tone}`}
             d={toPathD(seg.points)}
+          />
+        ))}
+        {lossSegments.map((seg, i) => (
+          <path
+            key={`loss-${i}`}
+            className={`pw-trackmap-loss ${seg.tone}`}
+            d={seg.d}
+            opacity={seg.opacity}
           />
         ))}
         {referenceLine.length > 1 && (

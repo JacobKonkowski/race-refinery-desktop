@@ -1,0 +1,130 @@
+.ov-page {
+  height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 16px;
+}
+.ov-col {
+  flex: 1 1 420px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.ov-col:first-child {
+  flex-grow: 1.3;
+}
+.ov-widgets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 6px;
+}
+.ov-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+.ov-row.selected {
+  border-color: var(--color-accent);
+}
+.ov-canvas {
+  position: relative;
+  width: 100%;
+  border-radius: 8px;
+  background: var(--color-bg);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.ov-screen {
+  position: absolute;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: 4px;
+}
+.ov-widget {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-accent) 12%, var(--color-surface));
+  font-size: 11px;
+  overflow: hidden;
+  cursor: move;
+  touch-action: none;
+  user-select: none;
+}
+.ov-widget.selected {
+  border-color: var(--color-accent);
+  z-index: 1;
+}
+.ov-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  border-right: 3px solid var(--color-accent);
+  border-bottom: 3px solid var(--color-accent);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+.ov-subhead {
+  margin: 14px 0 8px;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+}
+.ov-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+.ov-issues {
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
+.ov-details {
+  margin-top: 10px;
+}
+.ov-details > summary {
+  cursor: pointer;
+  color: var(--color-text-muted);
+}
+.ov-fact {
+  display: contents;
+}
+
+/* Live */
+.live-hero {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+}
+.live-hero > div {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+}
+.live-hero-label {
+  color: var(--color-text-muted);
+  font-size: 11px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+.live-hero-value {
+  font-size: 28px;
+  font-weight: 600;
+  white-space: nowrap;
+}

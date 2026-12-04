@@ -1,3 +1,4 @@
+use race_refinery_live::LiveSnapshot;
 use race_refinery_settings::AppSettings;
 
 use super::super::super::phrasing::{push_laps_of_fuel, push_laps_short, push_liters};
@@ -10,6 +11,11 @@ use super::super::rule::Rule;
 
 pub struct FuelRule {
     pub(crate) fuel_per_lap: Vec<f32>,
+    tracked_lap: i32,
+    /// Fuel when the current lap began; `None` until a lap start was observed.
+    lap_start_fuel: Option<f32>,
+    /// The current lap touched pit road or the garage, so its burn is not typical.
+    lap_interrupted: bool,
     spoke_fuel_low: bool,
     spoke_fuel_to_end: bool,
     spoke_pit_to_finish: bool,
@@ -20,6 +26,9 @@ impl FuelRule {
     pub fn new() -> Self {
         Self {
             fuel_per_lap: Vec::new(),
+            tracked_lap: 0,
+            lap_start_fuel: None,
+            lap_interrupted: false,
             spoke_fuel_low: false,
             spoke_fuel_to_end: false,
             spoke_pit_to_finish: false,
@@ -31,7 +40,24 @@ impl FuelRule {
         &self.fuel_per_lap
     }
 
-    pub fn record_fuel_use(&mut self, start_fuel: Option<f32>, end_fuel: f32) {
+    /// Track fuel across the start/finish line. Call once per tick, before callouts
+    /// are chosen, so burn never depends on which callout was spoken.
+    pub fn observe(&mut self, snap: &LiveSnapshot) {
+        let interrupted = snap.on_pit_road || !snap.on_track;
+        if snap.lap != self.tracked_lap {
+            let crossed_line = self.tracked_lap > 0 && snap.lap == self.tracked_lap + 1;
+            if crossed_line && !self.lap_interrupted && !interrupted {
+                self.record_fuel_use(self.lap_start_fuel, snap.fuel_level);
+            }
+            // Joining mid-lap, or a reset, does not observe a lap start.
+            self.lap_start_fuel = crossed_line.then_some(snap.fuel_level);
+            self.tracked_lap = snap.lap;
+            self.lap_interrupted = interrupted;
+        }
+        self.lap_interrupted |= interrupted;
+    }
+
+    fn record_fuel_use(&mut self, start_fuel: Option<f32>, end_fuel: f32) {
         if let Some(start) = start_fuel {
             if start > end_fuel && start - end_fuel > 0.05 {
                 self.fuel_per_lap.push(start - end_fuel);
@@ -74,11 +100,7 @@ impl Rule for FuelRule {
     }
 
     fn on_session_reset(&mut self) {
-        self.fuel_per_lap.clear();
-        self.spoke_fuel_low = false;
-        self.spoke_fuel_to_end = false;
-        self.spoke_pit_to_finish = false;
-        self.spoke_one_more_stop = false;
+        *self = Self::new();
     }
 }
 

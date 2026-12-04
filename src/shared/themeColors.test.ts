@@ -8,10 +8,10 @@ describe("getThemeColors", () => {
   it("returns Default-theme fallbacks when document is unavailable", () => {
     const colors = getThemeColors(null);
     expect(colors).toEqual(DEFAULT_THEME_COLORS);
-    expect(colors.candidate).toBe("#4aa3ff");
+    expect(colors.candidate).toBe("#5ab0ff");
     expect(colors.delta).toBe("#a371f7");
-    expect(colors.chartGrid).toBe("#262d3a");
-    expect(colors.tireLf).toBe("#f85149");
+    expect(colors.chartGrid).toBe("#23272f");
+    expect(colors.tireLf).toBe("#ff7b72");
     expect(colors.pedalBrake).toBe("#ff6b6b");
   });
 

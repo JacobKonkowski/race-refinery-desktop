@@ -44,6 +44,8 @@ impl Rule for FlagsRule {
             self.last_flags = ctx.snap.session_flags;
             self.baseline_set = true;
         }
+        // Forget flags that cleared, so the next time one waves it is new again.
+        self.last_flags &= ctx.snap.session_flags;
     }
 
     fn on_tick(&mut self, ctx: &RaceContext<'_>, settings: &AppSettings, out: &mut Vec<Candidate>) {
@@ -146,6 +148,30 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert!(matches!(out[0].mark, Mark::Flags));
         assert_eq!(out[0].priority, SpeechPriority::SAFETY);
+    }
+
+    #[test]
+    fn repeated_flag_is_new_after_it_clears() {
+        let settings = AppSettings {
+            audio_flags_enabled: true,
+            ..AppSettings::default()
+        };
+        let mut rule = FlagsRule::new();
+        let fuel = Vec::<f32>::new();
+        let mut spoken = Vec::new();
+        for flags in [0, flags::BLUE, flags::BLUE, 0, flags::BLUE] {
+            let (snap, meta) = ctx_with_flags(flags);
+            let ctx = RaceContext::new(&snap, &meta, &fuel);
+            rule.before_tick(&ctx, &settings);
+            let mut out = Vec::new();
+            rule.on_tick(&ctx, &settings, &mut out);
+            spoken.push(out.len());
+            if let Some(c) = out.first() {
+                rule.apply_mark(&ctx, &c.mark);
+                rule.last_flag_spoken = None; // skip the debounce
+            }
+        }
+        assert_eq!(spoken, [0, 1, 0, 0, 1]);
     }
 
     #[test]

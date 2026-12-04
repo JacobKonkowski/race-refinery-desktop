@@ -1,19 +1,23 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Feature } from "../features/registry";
 import { getImportStatus, onImportStatus } from "../shared/api";
+import { HEADER_ACTIONS_ID, HEADER_LEFT_ID } from "../shared/HeaderSlot";
 import { onNavigateToFeature } from "../shared/navigation";
+import { StatusDot } from "../shared/StatusDot";
 import { ToastHost } from "../shared/ToastHost";
 import type { ImportStatus } from "../shared/types";
+import { liveStatusLabel, liveStatusTone, useLiveStatus } from "../shared/useLiveStatus";
 import { FeatureNav } from "./FeatureNav";
+import { SessionPicker } from "./SessionPicker";
 
 interface Props {
   features: Feature[];
 }
 
 /**
- * Feature-agnostic application shell: brand, a header slot for the active
- * feature's actions, a global import-status indicator, optional nav, and the
- * feature outlet. It has no knowledge of laps or any specific feature.
+ * Feature-agnostic application shell: left rail, a header with slots for the
+ * active feature's title and actions, import and live status, the session
+ * picker, and the feature outlet.
  */
 export function AppShell({ features }: Props) {
   const [activeId, setActiveId] = useState(features[0]?.id ?? "");
@@ -29,28 +33,41 @@ export function AppShell({ features }: Props) {
 
   return (
     <div className="app-shell">
-      <header className="app-header" role="banner">
-        <div className="app-brand">
-          <span className="brand-mark">Race Refinery</span>
-          <span className="brand-sub">race telemetry</span>
-        </div>
-        <div className="app-header-actions" aria-label="Feature actions">
-          {HeaderActions ? <HeaderActions /> : null}
-        </div>
-        <GlobalStatus />
-      </header>
-
       <FeatureNav features={features} activeId={active.id} onSelect={setActiveId} />
 
-      <main className="app-outlet" id="main-content" tabIndex={-1} aria-label={active.label}>
-        {active.element}
-      </main>
+      <div className="app-body">
+        <header className="app-header">
+          <div className="app-header-left" id={HEADER_LEFT_ID}>
+            {active.ownsTitle ? null : <h1>{active.label}</h1>}
+          </div>
+          <GlobalStatus />
+          <div className="app-header-actions" aria-label="Page actions" id={HEADER_ACTIONS_ID}>
+            {HeaderActions ? <HeaderActions /> : null}
+          </div>
+          <LiveIndicator />
+        </header>
+
+        <main className="app-outlet" id="main-content" tabIndex={-1} aria-label={active.label}>
+          {active.element}
+        </main>
+      </div>
+      <SessionPicker />
       <ToastHost />
     </div>
   );
 }
 
-/** Import progress lives in the shell so future features can share it. */
+function LiveIndicator() {
+  const status = useLiveStatus();
+  return (
+    <span className="live-indicator" title={status?.message}>
+      <StatusDot tone={liveStatusTone(status)} />
+      {liveStatusLabel(status)}
+    </span>
+  );
+}
+
+/** Import progress lives in the shell so every page shows it. */
 function GlobalStatus() {
   const [status, setStatus] = useState<ImportStatus | null>(null);
 
@@ -65,7 +82,7 @@ function GlobalStatus() {
   if (!status || (!status.active && !status.message)) return null;
 
   return (
-    <div className="app-status" title={status.currentFile ?? undefined}>
+    <div className="app-status" title={status.currentFile ?? status.message}>
       <span>{status.message}</span>
       {status.active ? (
         <div className="status-bar">

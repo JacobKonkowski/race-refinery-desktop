@@ -96,12 +96,50 @@ struct CompareArgs {
     reference_lap_id: i64,
 }
 
+/// Each lap loads its full trace, so a request is bounded.
+const MAX_CONSISTENCY_LAPS: usize = 100;
+
+/// Distinct laps other than the reference, in request order.
+fn unique_lap_ids(lap_ids: &[i64], reference: i64) -> Result<Vec<i64>, String> {
+    let mut seen = std::collections::HashSet::from([reference]);
+    let ids: Vec<i64> = lap_ids
+        .iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    if ids.len() > MAX_CONSISTENCY_LAPS {
+        return Err(format!(
+            "lap_ids has {} distinct laps; the maximum is {MAX_CONSISTENCY_LAPS}",
+            ids.len()
+        ));
+    }
+    Ok(ids)
+}
+
+#[cfg(test)]
+mod lap_id_tests {
+    use super::{unique_lap_ids, MAX_CONSISTENCY_LAPS};
+
+    #[test]
+    fn repeats_and_the_reference_are_dropped() {
+        assert_eq!(unique_lap_ids(&[3, 1, 3, 2, 1], 2).unwrap(), vec![3, 1]);
+        assert_eq!(unique_lap_ids(&[7; 100_000], 1).unwrap(), vec![7]);
+    }
+
+    #[test]
+    fn too_many_laps_are_refused() {
+        let ids: Vec<i64> = (1..=MAX_CONSISTENCY_LAPS as i64 + 1).collect();
+        assert!(unique_lap_ids(&ids, 0).is_err());
+        assert!(unique_lap_ids(&ids, 1).is_ok());
+    }
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct ConsistencyArgs {
     /// Lap whose corners define the segments (usually session best).
     reference_lap_id: i64,
-    /// Laps to measure through those corners (include reference if desired).
+    /// Laps to measure through those corners (include reference if desired; max 100).
     lap_ids: Vec<i64>,
 }
 
@@ -283,21 +321,20 @@ impl RaceRefineryMcp {
                 None,
             ));
         }
-        let db = self.db.lock();
+        let lap_ids = unique_lap_ids(&args.lap_ids, args.reference_lap_id)
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        // Lock per lap: the UI shares this database and must not wait for the batch.
         let load = |lap_id: i64| {
-            db.get_lap_compare_data(lap_id)
+            let loaded = self.db.lock().get_lap_compare_data(lap_id);
+            loaded
                 .map(|(time, _, traces, _)| (lap_id, time, traces))
                 .map_err(Self::db_err)
         };
         let reference = load(args.reference_lap_id)?;
-        let others = args
-            .lap_ids
-            .iter()
-            .copied()
-            .filter(|&id| id != args.reference_lap_id)
+        let others = lap_ids
+            .into_iter()
             .map(load)
             .collect::<Result<Vec<_>, _>>()?;
-        drop(db);
 
         fn input(
             lap: &(i64, Option<f64>, Vec<race_refinery_analysis::TracePoint>),

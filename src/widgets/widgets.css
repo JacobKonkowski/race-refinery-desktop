@@ -166,6 +166,15 @@
 .pw-trackmap-pedal.brake { stroke: var(--pw-pedal-brake, var(--pw-slow, #ff6b6b)); }
 .pw-trackmap-pedal.throttle { stroke: var(--pw-pedal-throttle, var(--pw-fast, #5dffa8)); }
 .pw-trackmap-pedal.coast { stroke: var(--pw-pedal-coast, var(--pw-warn, #ffb347)); opacity: 0.5; }
+/* Corner tint by time lost / gained (Analyze). */
+.pw-trackmap-loss {
+  fill: none;
+  stroke-width: calc(0.016 * var(--pw-map-k, 1));
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.pw-trackmap-loss.lost { stroke: var(--color-slow, #ff7b72); }
+.pw-trackmap-loss.gained { stroke: var(--color-fast, #3ddc84); }
 /* Racing lines keep the compare chart's candidate / reference colors. */
 .pw-trackmap-line {
   fill: none;

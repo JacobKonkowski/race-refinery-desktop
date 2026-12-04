@@ -7,7 +7,7 @@ import { TrackMapWidget } from "./TrackMapWidget";
 import "./widgets.css";
 
 export { CoachWidget, StandingsWidget, RelativeWidget, RadarWidget, TrackMapWidget };
-export type { TrackMapMode } from "./TrackMapWidget";
+export type { MapDelta, TrackMapMode } from "./TrackMapWidget";
 
 interface WidgetProps {
   kind: WidgetKind;

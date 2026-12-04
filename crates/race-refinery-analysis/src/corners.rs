@@ -264,6 +264,92 @@ pub struct CornerDelta {
     pub throttle_point_delta_m: Option<f64>,
     pub candidate: CornerTechnique,
     pub reference: CornerTechnique,
+    /// What most likely cost the time; `None` when the candidate didn't lose
+    /// any here or the traces don't point at one thing.
+    pub cause: Option<CornerCause>,
+}
+
+/// The technique difference that best explains a slower corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CornerCause {
+    EarlyBrake,
+    /// Braked later than the reference but was then slower at the apex.
+    LateBrake,
+    Coasting,
+    LowMinSpeed,
+    LateThrottle,
+}
+
+/// Candidate minus reference through one corner.
+pub(crate) struct CornerEvidence {
+    pub time_delta_ms: f64,
+    pub entry_delta_ms: f64,
+    pub exit_delta_ms: f64,
+    pub brake_m: Option<f64>,
+    pub throttle_m: Option<f64>,
+    pub coast_delta_ms: f64,
+    pub min_speed_delta: Option<f64>,
+}
+
+/// Losses below this aren't worth explaining.
+const CAUSE_MIN_LOSS_MS: f64 = 30.0;
+const CAUSE_POINT_M: f64 = 5.0;
+const CAUSE_COAST_MS: f64 = 100.0;
+const CAUSE_MIN_SPEED_MS: f64 = 0.5;
+/// Roughly equal amounts of each, so causes can be ranked against each other.
+const SCALE_BRAKE_M: f64 = 10.0;
+const SCALE_THROTTLE_M: f64 = 20.0;
+const SCALE_COAST_MS: f64 = 200.0;
+const SCALE_MIN_SPEED_MS: f64 = 1.5;
+/// Extra weight for a cause in the half of the corner that lost more time.
+const HALF_WEIGHT: f64 = 2.0;
+
+/// Pick the largest technique difference, favouring the half of the corner
+/// (entry or exit) where more of the time went.
+pub(crate) fn likely_cause(e: &CornerEvidence) -> Option<CornerCause> {
+    if e.time_delta_ms < CAUSE_MIN_LOSS_MS {
+        return None;
+    }
+    let entry_led = e.entry_delta_ms >= e.exit_delta_ms;
+    let weight = |in_led_half: bool| if in_led_half { HALF_WEIGHT } else { 1.0 };
+
+    let slow_apex = e
+        .min_speed_delta
+        .filter(|v| *v <= -CAUSE_MIN_SPEED_MS)
+        .map(|v| -v / SCALE_MIN_SPEED_MS);
+    let early = e.brake_m.filter(|m| *m <= -CAUSE_POINT_M);
+    let late = e.brake_m.filter(|m| *m >= CAUSE_POINT_M);
+    let throttle = e.throttle_m.filter(|m| *m >= CAUSE_POINT_M);
+    let coast = Some(e.coast_delta_ms).filter(|ms| *ms >= CAUSE_COAST_MS);
+
+    // Ties go to the earlier entry: braking late is why the apex was slow.
+    let candidates = [
+        (
+            CornerCause::EarlyBrake,
+            early.map(|m| -m / SCALE_BRAKE_M * weight(entry_led)),
+        ),
+        (
+            CornerCause::LateBrake,
+            late.zip(slow_apex)
+                .map(|(m, slow)| (m / SCALE_BRAKE_M * weight(entry_led)).max(slow)),
+        ),
+        (CornerCause::Coasting, coast.map(|ms| ms / SCALE_COAST_MS)),
+        (CornerCause::LowMinSpeed, slow_apex),
+        (
+            CornerCause::LateThrottle,
+            throttle.map(|m| m / SCALE_THROTTLE_M * weight(!entry_led)),
+        ),
+    ];
+    let mut best: Option<(CornerCause, f64)> = None;
+    for (cause, size) in candidates {
+        if let Some(size) = size {
+            if best.is_none_or(|(_, b)| size > b) {
+                best = Some((cause, size));
+            }
+        }
+    }
+    best.map(|(cause, _)| cause)
 }
 
 /// How one lap drove one corner, from its own driver pedals and timeline.
@@ -341,6 +427,32 @@ pub fn analyze_corners(
 
             let candidate_time_ms = segment_ms(&cand.time, entry, exit);
             let reference_time_ms = segment_ms(&refr.time, entry, exit);
+            let candidate_min_speed = min_in(&cand.speed, entry, exit);
+            let reference_min_speed = min_in(&refr.speed, entry, exit);
+            let brake_point_delta_m = cand_brake.zip(ref_brake).and_then(|(c, r)| metres(c, r));
+            let throttle_point_delta_m = if lifted {
+                cand_throttle
+                    .zip(ref_throttle)
+                    .and_then(|(c, r)| metres(c, r))
+            } else {
+                None
+            };
+            let candidate = cand.technique(w);
+            let reference = refr.technique(w);
+            let time_delta_ms = gap[exit] - gap[entry];
+            let entry_delta_ms = gap[apex] - gap[entry];
+            let exit_delta_ms = gap[exit] - gap[apex];
+            let cause = likely_cause(&CornerEvidence {
+                time_delta_ms,
+                entry_delta_ms,
+                exit_delta_ms,
+                brake_m: brake_point_delta_m,
+                throttle_m: throttle_point_delta_m,
+                coast_delta_ms: candidate.coast_ms - reference.coast_ms,
+                min_speed_delta: candidate_min_speed
+                    .zip(reference_min_speed)
+                    .map(|(c, r)| c - r),
+            });
             CornerDelta {
                 number: w.number,
                 entry_pct: grid[entry],
@@ -348,21 +460,16 @@ pub fn analyze_corners(
                 exit_pct: grid[exit],
                 candidate_time_ms,
                 reference_time_ms,
-                time_delta_ms: gap[exit] - gap[entry],
-                entry_delta_ms: gap[apex] - gap[entry],
-                exit_delta_ms: gap[exit] - gap[apex],
-                candidate_min_speed: min_in(&cand.speed, entry, exit),
-                reference_min_speed: min_in(&refr.speed, entry, exit),
-                brake_point_delta_m: cand_brake.zip(ref_brake).and_then(|(c, r)| metres(c, r)),
-                throttle_point_delta_m: if lifted {
-                    cand_throttle
-                        .zip(ref_throttle)
-                        .and_then(|(c, r)| metres(c, r))
-                } else {
-                    None
-                },
-                candidate: cand.technique(w),
-                reference: refr.technique(w),
+                time_delta_ms,
+                entry_delta_ms,
+                exit_delta_ms,
+                candidate_min_speed,
+                reference_min_speed,
+                brake_point_delta_m,
+                throttle_point_delta_m,
+                candidate,
+                reference,
+                cause,
             }
         })
         .collect();
@@ -492,7 +599,7 @@ impl LapLanes {
         (from..to).filter(|&i| on(i)).map(|i| self.dt(i)).sum()
     }
 
-    fn lifted(&self, entry: usize, exit: usize) -> bool {
+    pub(crate) fn lifted(&self, entry: usize, exit: usize) -> bool {
         self.throttle[entry..=exit].iter().any(|&t| t < THROTTLE_ON)
     }
 
@@ -638,7 +745,12 @@ pub(crate) fn brake_point(brake: &[f64], from: usize, apex: usize, floor: usize)
 }
 
 /// First full-throttle sample after this lap's own slowest point in the segment.
-fn throttle_point(speed: &[f64], throttle: &[f64], entry: usize, exit: usize) -> Option<usize> {
+pub(crate) fn throttle_point(
+    speed: &[f64],
+    throttle: &[f64],
+    entry: usize,
+    exit: usize,
+) -> Option<usize> {
     let slowest = (entry..=exit).min_by(|&a, &b| speed[a].total_cmp(&speed[b]))?;
     (slowest..=exit).find(|&i| throttle[i] >= THROTTLE_ON)
 }
@@ -707,6 +819,50 @@ pub(crate) mod tests {
         // Close the loop: add the last sample's step to the line.
         let last = points.last().unwrap();
         last.elapsed_ms.unwrap() + (1.0 - last.dist_pct) * 5000.0 / last.speed * 1000.0
+    }
+
+    #[test]
+    fn cause_follows_the_half_that_lost_the_time() {
+        let base = CornerEvidence {
+            time_delta_ms: 200.0,
+            entry_delta_ms: 150.0,
+            exit_delta_ms: 50.0,
+            brake_m: Some(-12.0),
+            throttle_m: Some(15.0),
+            coast_delta_ms: 0.0,
+            min_speed_delta: Some(0.0),
+        };
+        assert_eq!(likely_cause(&base), Some(CornerCause::EarlyBrake));
+        let exit_led = CornerEvidence {
+            entry_delta_ms: 50.0,
+            exit_delta_ms: 150.0,
+            ..base
+        };
+        assert_eq!(likely_cause(&exit_led), Some(CornerCause::LateThrottle));
+        let late = CornerEvidence {
+            brake_m: Some(10.0),
+            min_speed_delta: Some(-2.0),
+            entry_delta_ms: 150.0,
+            exit_delta_ms: 50.0,
+            ..exit_led
+        };
+        assert_eq!(likely_cause(&late), Some(CornerCause::LateBrake));
+        // A long coast outweighs a slightly later throttle, even on exit.
+        let coasted = CornerEvidence {
+            brake_m: Some(7.0),
+            throttle_m: Some(26.0),
+            coast_delta_ms: 2000.0,
+            min_speed_delta: Some(-4.4),
+            entry_delta_ms: -50.0,
+            exit_delta_ms: 840.0,
+            time_delta_ms: 790.0,
+        };
+        assert_eq!(likely_cause(&coasted), Some(CornerCause::Coasting));
+        let gained = CornerEvidence {
+            time_delta_ms: -80.0,
+            ..coasted
+        };
+        assert_eq!(likely_cause(&gained), None);
     }
 
     #[test]

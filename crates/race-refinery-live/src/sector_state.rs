@@ -9,6 +9,9 @@ pub const MIN_SECTOR_MS: f64 = 1000.0;
 const SF_WRAP_PREV_MIN: f32 = 0.9;
 const SF_WRAP_CURR_MAX: f32 = 0.1;
 const PCT_REGRESSION_EPS: f32 = 0.05;
+/// A forward jump this large, faster than any car covers it, is a tow or reset.
+const TELEPORT_MIN_PCT: f32 = 0.05;
+const TELEPORT_PCT_PER_S: f64 = 0.4;
 /// Ignore finish-line markers at or near 100%.
 const FINISH_MAX_PCT: f64 = 0.999;
 const PCT_DEDUPE_EPS: f64 = 0.001;
@@ -133,20 +136,21 @@ pub struct SectorSplitState {
     normalized_bounds: Vec<SectorBoundary>,
     next_boundary_idx: usize,
     sector_start_time: f64,
+    /// The start of the current sector was actually observed, so its time is whole.
+    start_observed: bool,
     completed: Vec<(i32, f64)>,
 }
 
 impl SectorSplitState {
-    pub fn new(boundaries: &[SectorBoundary], lap_start_time: f64, start_pct: f32) -> Self {
-        let normalized_bounds = normalize_sector_boundaries(boundaries);
-        let mut state = Self {
-            normalized_bounds,
+    /// State before any lap has been seen.
+    pub fn idle() -> Self {
+        Self {
+            normalized_bounds: Vec::new(),
             next_boundary_idx: 0,
-            sector_start_time: lap_start_time,
+            sector_start_time: 0.0,
+            start_observed: false,
             completed: Vec::new(),
-        };
-        state.skip_passed_boundaries(start_pct);
-        state
+        }
     }
 
     pub fn sync_bounds(&mut self, boundaries: &[SectorBoundary], current_pct: f32) {
@@ -155,6 +159,10 @@ impl SectorSplitState {
             self.normalized_bounds = normalized;
             self.next_boundary_idx = 0;
             self.skip_passed_boundaries(current_pct);
+            if self.next_boundary_idx > 0 {
+                // Splits arrived mid-lap: this sector began before we knew about it.
+                self.start_observed = false;
+            }
         }
     }
 
@@ -163,16 +171,25 @@ impl SectorSplitState {
         boundaries: &[SectorBoundary],
         lap_start_time: f64,
         start_pct: f32,
+        start_observed: bool,
     ) {
         self.normalized_bounds = normalize_sector_boundaries(boundaries);
         self.next_boundary_idx = 0;
         self.sector_start_time = lap_start_time;
+        self.start_observed = start_observed;
         self.completed.clear();
         self.skip_passed_boundaries(start_pct);
     }
 
     pub fn advance(&mut self, prev_pct: f32, prev_time: f64, curr_pct: f32, curr_time: f64) {
         if Self::is_pct_regression(prev_pct, curr_pct) {
+            self.start_observed = false;
+            return;
+        }
+        if Self::is_teleport(prev_pct, prev_time, curr_pct, curr_time) {
+            self.next_boundary_idx = 0;
+            self.skip_passed_boundaries(curr_pct);
+            self.start_observed = false;
             return;
         }
         if Self::is_sf_wrap(prev_pct, curr_pct) {
@@ -197,6 +214,11 @@ impl SectorSplitState {
 
     fn is_pct_regression(prev_pct: f32, curr_pct: f32) -> bool {
         !Self::is_sf_wrap(prev_pct, curr_pct) && curr_pct + PCT_REGRESSION_EPS < prev_pct
+    }
+
+    fn is_teleport(prev_pct: f32, prev_time: f64, curr_pct: f32, curr_time: f64) -> bool {
+        let jump = curr_pct - prev_pct;
+        jump > TELEPORT_MIN_PCT && f64::from(jump) > TELEPORT_PCT_PER_S * (curr_time - prev_time)
     }
 
     fn skip_passed_boundaries(&mut self, lap_dist_pct: f32) {
@@ -232,7 +254,7 @@ impl SectorSplitState {
             let cross_time = prev_time + (curr_time - prev_time) * ratio;
             let sector_num = (self.next_boundary_idx + 1) as i32;
             let sector_ms = (cross_time - self.sector_start_time) * 1000.0;
-            if sector_ms >= MIN_SECTOR_MS {
+            if self.start_observed && sector_ms >= MIN_SECTOR_MS {
                 debug!(
                     sector = sector_num,
                     pct,
@@ -242,12 +264,13 @@ impl SectorSplitState {
                 self.completed.push((sector_num, sector_ms));
             }
             self.sector_start_time = cross_time;
+            self.start_observed = true;
             self.next_boundary_idx += 1;
         }
     }
 
     fn record_final_sector(&mut self, lap_end_time: f64) {
-        if self.normalized_bounds.is_empty() {
+        if self.normalized_bounds.is_empty() || !self.start_observed {
             return;
         }
         let final_sector = (self.normalized_bounds.len() + 1) as i32;

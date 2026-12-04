@@ -10,8 +10,8 @@ export function ConfigBanner() {
         <div className="banner-title">No pace validity in this file</div>
         <div>
           This IBT does not contain iRacing's <code>LapDeltaToBestLap_OK</code>{" "}
-          channels, so no automatic best lap can be chosen. Pick a reference lap
-          manually in the compare panel below.
+          channels, so no automatic best lap can be chosen. Select slot B,
+          then click a lap to compare against.
         </div>
       </div>
     </div>

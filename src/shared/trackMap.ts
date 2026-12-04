@@ -169,6 +169,15 @@ export function pedalSegments(
   return segments.filter((s) => s.points.length >= 2);
 }
 
+/** Outline from one lap fraction to another, with both ends interpolated. */
+export function outlineSlice(points: OutlinePoint[], from: number, to: number): MapPoint[] {
+  const start = pointAt(points, from);
+  const end = pointAt(points, to);
+  if (!start || !end || to <= from) return [];
+  const inner = points.filter((p) => p.pct > from && p.pct < to).map((p) => ({ x: p.x, y: p.y }));
+  return [start, ...inner, end];
+}
+
 /** Endpoints of a short S/F mark across the ribbon at lap distance 0. */
 export interface StartFinishSegment {
   x1: number;

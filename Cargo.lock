@@ -3346,6 +3346,7 @@ dependencies = [
  "dirs 6.0.0",
  "serde",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]

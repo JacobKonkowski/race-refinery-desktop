@@ -12,10 +12,13 @@
 #include <d3d11.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -96,9 +99,26 @@ struct Dispatch {
 };
 
 struct LayerContext {
+    LayerContext() = default;
+    LayerContext(const LayerContext&) = delete;
+    LayerContext& operator=(const LayerContext&) = delete;
+    ~LayerContext() { ReleaseDevice(); }
+
+    void ReleaseDevice() {
+        renderer = HudRenderer{};
+        if (deviceOwned && device) {
+            device->Release();
+        }
+        device = nullptr;
+        deviceOwned = false;
+    }
+
     XrInstance instance = XR_NULL_HANDLE;
     Dispatch dispatch;
 
+    // Every live session of this instance, for dispatch.
+    std::vector<XrSession> sessions;
+    // The one session the HUD composites into.
     XrSession session = XR_NULL_HANDLE;
     ID3D11Device* device = nullptr;
     XrSpace viewSpace = XR_NULL_HANDLE;
@@ -116,10 +136,36 @@ struct LayerContext {
     bool deviceOwned = false;  // true when device came from texture->GetDevice
 };
 
-LayerContext g_ctx;
+// The layer is implicit, so it sees every OpenXR app, including ones that create a
+// probe instance next to the real one. State is therefore kept per instance.
+using ContextPtr = std::shared_ptr<LayerContext>;
+std::mutex g_contextsMutex;
+std::vector<ContextPtr> g_contexts;
 
-bool EnsureRendererFromTexture(ID3D11Texture2D* texture) {
-    if (g_ctx.renderer.Initialize(g_ctx.device)) {
+ContextPtr FindByInstance(XrInstance instance) {
+    std::lock_guard<std::mutex> lock(g_contextsMutex);
+    for (const auto& ctx : g_contexts) {
+        if (ctx->instance == instance) {
+            return ctx;
+        }
+    }
+    return nullptr;
+}
+
+ContextPtr FindBySession(XrSession session) {
+    std::lock_guard<std::mutex> lock(g_contextsMutex);
+    for (const auto& ctx : g_contexts) {
+        for (XrSession s : ctx->sessions) {
+            if (s == session) {
+                return ctx;
+            }
+        }
+    }
+    return nullptr;
+}
+
+bool EnsureRendererFromTexture(LayerContext& ctx, ID3D11Texture2D* texture) {
+    if (ctx.renderer.Initialize(ctx.device)) {
         return true;
     }
     if (!texture) {
@@ -131,13 +177,13 @@ bool EnsureRendererFromTexture(ID3D11Texture2D* texture) {
         WriteLayerStatus("swapchain: texture GetDevice returned null");
         return false;
     }
-    const bool ok = g_ctx.renderer.Initialize(device);
+    const bool ok = ctx.renderer.Initialize(device);
     if (ok) {
-        if (g_ctx.deviceOwned && g_ctx.device) {
-            g_ctx.device->Release();
+        if (ctx.deviceOwned && ctx.device) {
+            ctx.device->Release();
         }
-        g_ctx.device = device;  // takes the GetDevice ref
-        g_ctx.deviceOwned = true;
+        ctx.device = device;  // takes the GetDevice ref
+        ctx.deviceOwned = true;
         WriteLayerStatus("sessionReady: compositing enabled (device from swapchain)");
     } else {
         WriteLayerStatus("swapchain: HudRenderer::Initialize failed");
@@ -150,11 +196,11 @@ bool EnsureRendererFromTexture(ID3D11Texture2D* texture) {
 // Swapchain helpers
 // ---------------------------------------------------------------------------
 
-bool EnsureOverlaySwapchain(int slot, uint32_t kind) {
+bool EnsureOverlaySwapchain(LayerContext& ctx, int slot, uint32_t kind) {
     if (slot < 0 || slot >= RACE_REFINERY_VR_MAX_OVERLAYS) {
         return false;
     }
-    OverlaySwapchain& ov = g_ctx.overlays[slot];
+    OverlaySwapchain& ov = ctx.overlays[slot];
     if (ov.swapchain != XR_NULL_HANDLE) {
         return true;
     }
@@ -171,21 +217,21 @@ bool EnsureOverlaySwapchain(int slot, uint32_t kind) {
     info.arraySize = 1;
     info.mipCount = 1;
 
-    if (XR_FAILED(g_ctx.dispatch.createSwapchain(g_ctx.session, &info, &ov.swapchain))) {
+    if (XR_FAILED(ctx.dispatch.createSwapchain(ctx.session, &info, &ov.swapchain))) {
         ov.swapchain = XR_NULL_HANDLE;
         WriteLayerStatus("createSwapchain failed");
         return false;
     }
 
     uint32_t count = 0;
-    if (XR_FAILED(g_ctx.dispatch.enumerateSwapchainImages(ov.swapchain, 0, &count, nullptr)) ||
+    if (XR_FAILED(ctx.dispatch.enumerateSwapchainImages(ov.swapchain, 0, &count, nullptr)) ||
         count == 0) {
         WriteLayerStatus("enumerateSwapchainImages failed (is session D3D11?)");
         return false;
     }
     std::vector<XrSwapchainImageD3D11KHR> images(
         count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
-    if (XR_FAILED(g_ctx.dispatch.enumerateSwapchainImages(
+    if (XR_FAILED(ctx.dispatch.enumerateSwapchainImages(
             ov.swapchain, count, &count,
             reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())))) {
         WriteLayerStatus("enumerateSwapchainImages(D3D11) failed");
@@ -195,7 +241,7 @@ bool EnsureOverlaySwapchain(int slot, uint32_t kind) {
     for (auto& img : images) {
         ov.images.push_back(img.texture);
     }
-    if (!ov.images.empty() && !EnsureRendererFromTexture(ov.images[0])) {
+    if (!ov.images.empty() && !EnsureRendererFromTexture(ctx, ov.images[0])) {
         return false;
     }
     return true;
@@ -203,49 +249,50 @@ bool EnsureOverlaySwapchain(int slot, uint32_t kind) {
 
 // Acquire/wait/render/release one overlay's swapchain image. Returns true if the
 // image is ready to be referenced by a composition layer this frame.
-bool RenderOverlay(int slot, const RrOverlay& overlay, const RrSnapshot& snapshot) {
-    if (!EnsureOverlaySwapchain(slot, overlay.kind)) {
+bool RenderOverlay(LayerContext& ctx, int slot, const RrOverlay& overlay,
+                   const RrSnapshot& snapshot) {
+    if (!EnsureOverlaySwapchain(ctx, slot, overlay.kind)) {
         return false;
     }
-    OverlaySwapchain& ov = g_ctx.overlays[slot];
+    OverlaySwapchain& ov = ctx.overlays[slot];
 
     uint32_t index = 0;
     XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    if (XR_FAILED(g_ctx.dispatch.acquireSwapchainImage(ov.swapchain, &acquire, &index))) {
+    if (XR_FAILED(ctx.dispatch.acquireSwapchainImage(ov.swapchain, &acquire, &index))) {
         return false;
     }
     XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
     wait.timeout = XR_INFINITE_DURATION;
-    if (XR_FAILED(g_ctx.dispatch.waitSwapchainImage(ov.swapchain, &wait))) {
+    if (XR_FAILED(ctx.dispatch.waitSwapchainImage(ov.swapchain, &wait))) {
         return false;
     }
 
     bool ok = false;
     if (index < ov.images.size()) {
-        ok = g_ctx.renderer.Render(ov.images[index], overlay, snapshot, overlay.opacity);
+        ok = ctx.renderer.Render(ov.images[index], overlay, snapshot, overlay.opacity);
     }
 
     XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    g_ctx.dispatch.releaseSwapchainImage(ov.swapchain, &release);
+    ctx.dispatch.releaseSwapchainImage(ov.swapchain, &release);
     return ok;
 }
 
-XrSpace SpaceFor(uint32_t lockSpace) {
+XrSpace SpaceFor(const LayerContext& ctx, uint32_t lockSpace) {
     if (lockSpace == RR_LOCK_LOCAL) {
-        return g_ctx.anchorSpace != XR_NULL_HANDLE ? g_ctx.anchorSpace : g_ctx.localSpace;
+        return ctx.anchorSpace != XR_NULL_HANDLE ? ctx.anchorSpace : ctx.localSpace;
     }
-    return g_ctx.viewSpace;
+    return ctx.viewSpace;
 }
 
 // Rebuild the anchor at the head's current position, keeping only yaw so the
 // panels stay level. Returns false (and keeps the old anchor) when tracking is
 // not valid yet, so the caller retries on a later frame.
-bool RebuildAnchor(XrTime displayTime) {
-    if (!g_ctx.dispatch.locateSpace || g_ctx.localSpace == XR_NULL_HANDLE) {
+bool RebuildAnchor(LayerContext& ctx, XrTime displayTime) {
+    if (!ctx.dispatch.locateSpace || ctx.localSpace == XR_NULL_HANDLE) {
         return false;
     }
     XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
-    if (XR_FAILED(g_ctx.dispatch.locateSpace(g_ctx.viewSpace, g_ctx.localSpace, displayTime,
+    if (XR_FAILED(ctx.dispatch.locateSpace(ctx.viewSpace, ctx.localSpace, displayTime,
                                              &loc))) {
         return false;
     }
@@ -267,13 +314,13 @@ bool RebuildAnchor(XrTime displayTime) {
     info.poseInReferenceSpace.orientation = {0.0f, std::sin(yaw * 0.5f), 0.0f,
                                              std::cos(yaw * 0.5f)};
     XrSpace next = XR_NULL_HANDLE;
-    if (XR_FAILED(g_ctx.dispatch.createReferenceSpace(g_ctx.session, &info, &next))) {
+    if (XR_FAILED(ctx.dispatch.createReferenceSpace(ctx.session, &info, &next))) {
         return false;
     }
-    if (g_ctx.anchorSpace != XR_NULL_HANDLE) {
-        g_ctx.dispatch.destroySpace(g_ctx.anchorSpace);
+    if (ctx.anchorSpace != XR_NULL_HANDLE) {
+        ctx.dispatch.destroySpace(ctx.anchorSpace);
     }
-    g_ctx.anchorSpace = next;
+    ctx.anchorSpace = next;
     WriteLayerStatus("anchor: recentered");
     return true;
 }
@@ -284,19 +331,24 @@ bool RebuildAnchor(XrTime displayTime) {
 
 XRAPI_ATTR XrResult XRAPI_CALL RaceRefinery_xrEndFrame(XrSession session,
                                                   const XrFrameEndInfo* frameEndInfo) {
-    if (session != g_ctx.session || !g_ctx.sessionReady || frameEndInfo == nullptr) {
-        return g_ctx.dispatch.endFrame(session, frameEndInfo);
+    const ContextPtr found = FindBySession(session);
+    if (!found || !found->dispatch.endFrame) {
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    LayerContext& ctx = *found;
+    if (session != ctx.session || !ctx.sessionReady || frameEndInfo == nullptr) {
+        return ctx.dispatch.endFrame(session, frameEndInfo);
     }
 
     RrSharedBlock block;
-    if (!g_ctx.shm.Read(block, NowMs(), kMaxSnapshotAgeMs)) {
-        return g_ctx.dispatch.endFrame(session, frameEndInfo);
+    if (!ctx.shm.Read(block, NowMs(), kMaxSnapshotAgeMs)) {
+        return ctx.dispatch.endFrame(session, frameEndInfo);
     }
 
-    if (g_ctx.needAnchor || block.recenter_seq != g_ctx.lastRecenterSeq) {
-        if (RebuildAnchor(frameEndInfo->displayTime)) {
-            g_ctx.needAnchor = false;
-            g_ctx.lastRecenterSeq = block.recenter_seq;
+    if (ctx.needAnchor || block.recenter_seq != ctx.lastRecenterSeq) {
+        if (RebuildAnchor(ctx, frameEndInfo->displayTime)) {
+            ctx.needAnchor = false;
+            ctx.lastRecenterSeq = block.recenter_seq;
         }
     }
 
@@ -315,19 +367,19 @@ XRAPI_ATTR XrResult XRAPI_CALL RaceRefinery_xrEndFrame(XrSession session,
         if (!ov.enabled) {
             continue;
         }
-        if (!RenderOverlay(static_cast<int>(i), ov, block.snapshot)) {
+        if (!RenderOverlay(ctx, static_cast<int>(i), ov, block.snapshot)) {
             continue;
         }
 
         XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
         quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-        quad.space = SpaceFor(ov.lock_space);
+        quad.space = SpaceFor(ctx, ov.lock_space);
         quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-        quad.subImage.swapchain = g_ctx.overlays[i].swapchain;
+        quad.subImage.swapchain = ctx.overlays[i].swapchain;
         quad.subImage.imageArrayIndex = 0;
         quad.subImage.imageRect = {{0, 0},
-                                   {static_cast<int32_t>(g_ctx.overlays[i].width),
-                                    static_cast<int32_t>(g_ctx.overlays[i].height)}};
+                                   {static_cast<int32_t>(ctx.overlays[i].width),
+                                    static_cast<int32_t>(ctx.overlays[i].height)}};
         quad.pose.orientation = {ov.rot_x, ov.rot_y, ov.rot_z, ov.rot_w};
         quad.pose.position = {ov.pos_x, ov.pos_y, ov.pos_z};
         quad.size = {ov.size_w, ov.size_h};
@@ -341,15 +393,27 @@ XRAPI_ATTR XrResult XRAPI_CALL RaceRefinery_xrEndFrame(XrSession session,
     XrFrameEndInfo modified = *frameEndInfo;
     modified.layerCount = static_cast<uint32_t>(layers.size());
     modified.layers = layers.data();
-    return g_ctx.dispatch.endFrame(session, &modified);
+    return ctx.dispatch.endFrame(session, &modified);
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL RaceRefinery_xrCreateSession(XrInstance instance,
                                                        const XrSessionCreateInfo* createInfo,
                                                        XrSession* session) {
-    const XrResult res = g_ctx.dispatch.createSession(instance, createInfo, session);
+    const ContextPtr found = FindByInstance(instance);
+    if (!found || !found->dispatch.createSession) {
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    LayerContext& ctx = *found;
+    const XrResult res = ctx.dispatch.createSession(instance, createInfo, session);
     if (XR_FAILED(res)) {
         return res;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_contextsMutex);
+        ctx.sessions.push_back(*session);
+    }
+    if (ctx.session != XR_NULL_HANDLE) {
+        return res;  // the HUD already has a session; pass this one through
     }
 
     // Pull the D3D11 device from the graphics binding chain when present.
@@ -367,7 +431,7 @@ XRAPI_ATTR XrResult XRAPI_CALL RaceRefinery_xrCreateSession(XrInstance instance,
             typesLen += pieceLen;
         }
         if (hdr->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR) {
-            g_ctx.device =
+            ctx.device =
                 reinterpret_cast<const XrGraphicsBindingD3D11KHR*>(hdr)->device;
             break;
         }
@@ -375,27 +439,27 @@ XRAPI_ATTR XrResult XRAPI_CALL RaceRefinery_xrCreateSession(XrInstance instance,
         ++hops;
     }
 
-    g_ctx.session = *session;
+    ctx.session = *session;
 
     XrReferenceSpaceCreateInfo viewInfo{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
     viewInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
     viewInfo.poseInReferenceSpace.orientation.w = 1.0f;
-    g_ctx.dispatch.createReferenceSpace(*session, &viewInfo, &g_ctx.viewSpace);
+    ctx.dispatch.createReferenceSpace(*session, &viewInfo, &ctx.viewSpace);
 
     XrReferenceSpaceCreateInfo localInfo{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
     localInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
     localInfo.poseInReferenceSpace.orientation.w = 1.0f;
-    g_ctx.dispatch.createReferenceSpace(*session, &localInfo, &g_ctx.localSpace);
+    ctx.dispatch.createReferenceSpace(*session, &localInfo, &ctx.localSpace);
 
-    g_ctx.sessionReady = (g_ctx.viewSpace != XR_NULL_HANDLE);
-    if (!g_ctx.sessionReady) {
+    ctx.sessionReady = (ctx.viewSpace != XR_NULL_HANDLE);
+    if (!ctx.sessionReady) {
         WriteLayerStatus("createSession: view space failed");
         return res;
     }
 
-    if (g_ctx.device && g_ctx.renderer.Initialize(g_ctx.device)) {
+    if (ctx.device && ctx.renderer.Initialize(ctx.device)) {
         WriteLayerStatus("sessionReady: compositing enabled (D3D11 binding)");
-    } else if (g_ctx.device) {
+    } else if (ctx.device) {
         WriteLayerStatus("createSession: D3D11 binding present but renderer init failed");
     } else {
         // Defer: first EndFrame swapchain textures expose the real device via GetDevice.
@@ -405,33 +469,48 @@ XRAPI_ATTR XrResult XRAPI_CALL RaceRefinery_xrCreateSession(XrInstance instance,
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL RaceRefinery_xrDestroySession(XrSession session) {
-    if (session == g_ctx.session) {
-        for (auto& ov : g_ctx.overlays) {
+    const ContextPtr found = FindBySession(session);
+    if (!found || !found->dispatch.destroySession) {
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    LayerContext& ctx = *found;
+    if (session == ctx.session) {
+        for (auto& ov : ctx.overlays) {
             if (ov.swapchain != XR_NULL_HANDLE) {
-                g_ctx.dispatch.destroySwapchain(ov.swapchain);
+                ctx.dispatch.destroySwapchain(ov.swapchain);
                 ov.swapchain = XR_NULL_HANDLE;
                 ov.images.clear();
             }
         }
-        if (g_ctx.viewSpace) g_ctx.dispatch.destroySpace(g_ctx.viewSpace);
-        if (g_ctx.localSpace) g_ctx.dispatch.destroySpace(g_ctx.localSpace);
-        if (g_ctx.anchorSpace) g_ctx.dispatch.destroySpace(g_ctx.anchorSpace);
-        g_ctx.viewSpace = g_ctx.localSpace = g_ctx.anchorSpace = XR_NULL_HANDLE;
-        g_ctx.needAnchor = true;
-        g_ctx.session = XR_NULL_HANDLE;
-        g_ctx.sessionReady = false;
-        if (g_ctx.deviceOwned && g_ctx.device) {
-            g_ctx.device->Release();
-        }
-        g_ctx.device = nullptr;
-        g_ctx.deviceOwned = false;
+        if (ctx.viewSpace) ctx.dispatch.destroySpace(ctx.viewSpace);
+        if (ctx.localSpace) ctx.dispatch.destroySpace(ctx.localSpace);
+        if (ctx.anchorSpace) ctx.dispatch.destroySpace(ctx.anchorSpace);
+        ctx.viewSpace = ctx.localSpace = ctx.anchorSpace = XR_NULL_HANDLE;
+        ctx.needAnchor = true;
+        ctx.session = XR_NULL_HANDLE;
+        ctx.sessionReady = false;
+        // The next session may bring a different device.
+        ctx.ReleaseDevice();
     }
-    return g_ctx.dispatch.destroySession(session);
+    {
+        std::lock_guard<std::mutex> lock(g_contextsMutex);
+        ctx.sessions.erase(std::remove(ctx.sessions.begin(), ctx.sessions.end(), session),
+                           ctx.sessions.end());
+    }
+    return ctx.dispatch.destroySession(session);
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL RaceRefinery_xrDestroyInstance(XrInstance instance) {
-    PFN_xrDestroyInstance down = g_ctx.dispatch.destroyInstance;
-    g_ctx = LayerContext{};
+    const ContextPtr found = FindByInstance(instance);
+    if (!found) {
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_contextsMutex);
+        g_contexts.erase(std::remove(g_contexts.begin(), g_contexts.end(), found),
+                         g_contexts.end());
+    }
+    const PFN_xrDestroyInstance down = found->dispatch.destroyInstance;
     return down ? down(instance) : XR_SUCCESS;
 }
 
@@ -450,13 +529,18 @@ XRAPI_ATTR XrResult XRAPI_CALL RaceRefinery_xrGetInstanceProcAddr(XrInstance ins
         return bind(reinterpret_cast<PFN_xrVoidFunction>(RaceRefinery_xrDestroySession));
     if (std::strcmp(name, "xrDestroyInstance") == 0)
         return bind(reinterpret_cast<PFN_xrVoidFunction>(RaceRefinery_xrDestroyInstance));
-    return g_ctx.dispatch.getInstanceProcAddr(instance, name, function);
+    const ContextPtr found = FindByInstance(instance);
+    if (!found || !found->dispatch.getInstanceProcAddr) {
+        *function = nullptr;
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    return found->dispatch.getInstanceProcAddr(instance, name, function);
 }
 
 template <typename T>
-void Load(const char* name, T& slot) {
+void Load(const LayerContext& ctx, const char* name, T& slot) {
     PFN_xrVoidFunction fn = nullptr;
-    if (XR_SUCCEEDED(g_ctx.dispatch.getInstanceProcAddr(g_ctx.instance, name, &fn))) {
+    if (XR_SUCCEEDED(ctx.dispatch.getInstanceProcAddr(ctx.instance, name, &fn))) {
         slot = reinterpret_cast<T>(fn);
     }
 }
@@ -465,8 +549,6 @@ XRAPI_ATTR XrResult XRAPI_CALL RaceRefinery_xrCreateApiLayerInstance(
     const XrInstanceCreateInfo* info, const XrApiLayerCreateInfo* apiLayerInfo,
     XrInstance* instance) {
     XrApiLayerNextInfo* nextInfo = apiLayerInfo->nextInfo;
-    g_ctx.dispatch.getInstanceProcAddr = nextInfo->nextGetInstanceProcAddr;
-
     XrApiLayerCreateInfo nextLayerInfo = *apiLayerInfo;
     nextLayerInfo.nextInfo = nextInfo->next;
     const XrResult res =
@@ -475,20 +557,27 @@ XRAPI_ATTR XrResult XRAPI_CALL RaceRefinery_xrCreateApiLayerInstance(
         return res;
     }
 
-    g_ctx.instance = *instance;
-    Load("xrDestroyInstance", g_ctx.dispatch.destroyInstance);
-    Load("xrCreateSession", g_ctx.dispatch.createSession);
-    Load("xrDestroySession", g_ctx.dispatch.destroySession);
-    Load("xrCreateReferenceSpace", g_ctx.dispatch.createReferenceSpace);
-    Load("xrDestroySpace", g_ctx.dispatch.destroySpace);
-    Load("xrLocateSpace", g_ctx.dispatch.locateSpace);
-    Load("xrEndFrame", g_ctx.dispatch.endFrame);
-    Load("xrCreateSwapchain", g_ctx.dispatch.createSwapchain);
-    Load("xrDestroySwapchain", g_ctx.dispatch.destroySwapchain);
-    Load("xrEnumerateSwapchainImages", g_ctx.dispatch.enumerateSwapchainImages);
-    Load("xrAcquireSwapchainImage", g_ctx.dispatch.acquireSwapchainImage);
-    Load("xrWaitSwapchainImage", g_ctx.dispatch.waitSwapchainImage);
-    Load("xrReleaseSwapchainImage", g_ctx.dispatch.releaseSwapchainImage);
+    const ContextPtr created = std::make_shared<LayerContext>();
+    LayerContext& ctx = *created;
+    ctx.dispatch.getInstanceProcAddr = nextInfo->nextGetInstanceProcAddr;
+    ctx.instance = *instance;
+    Load(ctx, "xrDestroyInstance", ctx.dispatch.destroyInstance);
+    Load(ctx, "xrCreateSession", ctx.dispatch.createSession);
+    Load(ctx, "xrDestroySession", ctx.dispatch.destroySession);
+    Load(ctx, "xrCreateReferenceSpace", ctx.dispatch.createReferenceSpace);
+    Load(ctx, "xrDestroySpace", ctx.dispatch.destroySpace);
+    Load(ctx, "xrLocateSpace", ctx.dispatch.locateSpace);
+    Load(ctx, "xrEndFrame", ctx.dispatch.endFrame);
+    Load(ctx, "xrCreateSwapchain", ctx.dispatch.createSwapchain);
+    Load(ctx, "xrDestroySwapchain", ctx.dispatch.destroySwapchain);
+    Load(ctx, "xrEnumerateSwapchainImages", ctx.dispatch.enumerateSwapchainImages);
+    Load(ctx, "xrAcquireSwapchainImage", ctx.dispatch.acquireSwapchainImage);
+    Load(ctx, "xrWaitSwapchainImage", ctx.dispatch.waitSwapchainImage);
+    Load(ctx, "xrReleaseSwapchainImage", ctx.dispatch.releaseSwapchainImage);
+    {
+        std::lock_guard<std::mutex> lock(g_contextsMutex);
+        g_contexts.push_back(created);
+    }
     WriteLayerStatus("apiLayerInstance: hooks installed");
     return res;
 }

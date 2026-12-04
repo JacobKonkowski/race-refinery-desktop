@@ -119,6 +119,18 @@ timeline with driver pedals:
 | `coastMs` | Time with both pedals at or below 5% |
 | `apexToThrottleMs` | From the lap's own slowest point to full throttle (≥ 90%); `null` when taken flat |
 
+### Likely cause and session debrief
+
+`likely_cause` (`corners.rs`) names the technique difference behind a corner that lost at
+least 30 ms: early brake, late brake with a slow apex, coasting, low minimum speed, or late
+throttle. Each is scaled so they can be ranked, and brake or throttle points count double in
+the half of the corner (entry or exit) that lost more time. It is a reading of the traces, not
+proof of cause.
+
+`debrief_corners` (`debrief.rs`) measures up to 40 pace-eligible, off-pit laps from the best
+lap's sub-session through that lap's corners and reports medians. A lap over 3 s off in a
+corner is left out of that corner.
+
 ### Brake-point consistency
 
 [`consistency.rs`](../crates/race-refinery-analysis/src/consistency.rs) (`corner_consistency`)

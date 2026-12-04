@@ -1,6 +1,6 @@
 # Race Refinery documentation hub
 
-Race Refinery helps you get faster in iRacing: **Lap Library** to browse and open sessions, **Analyze** compare after a session, **Live** coach + HUD while you drive, and **Voice Studio** to record the coach's voice packs.
+Race Refinery helps you get faster in iRacing: **Home** for a debrief of your last session, **Lap Library** to browse sessions, **Analyze** compare after a session, **Live** coach + HUD while you drive, and **Voice Studio** to record the coach's voice packs.
 
 ## Guides
 
@@ -8,7 +8,7 @@ Race Refinery helps you get faster in iRacing: **Lap Library** to browse and ope
 |-----|----------|
 | [FOUNDATION.md](FOUNDATION.md) | **Start here** — crates, deps, AI/PR playbook |
 | [SETUP.md](SETUP.md) | Prerequisites, first run, race-night checklist |
-| [FEATURES.md](FEATURES.md) | What Lap Library, Analyze, Live, Voice Studio, and Settings do |
+| [FEATURES.md](FEATURES.md) | What each page does |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Import, live, audio coach / Voice Studio, VR |
 | [API.md](API.md) | Tauri commands + frontend IPC (`src/shared`) |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Modules, feature registry, data flow |

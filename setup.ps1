@@ -18,6 +18,14 @@ function Write-Warn2($msg) {
     Write-Host "    WARNING: $msg" -ForegroundColor Yellow
 }
 
+# $ErrorActionPreference does not stop on a native command's exit code.
+function Assert-LastExit($what) {
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "    ERROR: $what failed (exit code $LASTEXITCODE)" -ForegroundColor Red
+        exit $LASTEXITCODE
+    }
+}
+
 Write-Step "Race Refinery setup"
 
 # Rust toolchain (pitwall MSRV 1.89+)
@@ -40,15 +48,18 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
 Write-Step "Installing npm dependencies"
 Set-Location $Root
 npm install
+Assert-LastExit "npm install"
 Write-Ok "npm install complete"
 
 if (-not $SkipBuild) {
     Write-Step "Building frontend"
     npm run build
+    Assert-LastExit "Frontend build"
     Write-Ok "Frontend build complete"
 
     Write-Step "Building Tauri app (debug)"
     npm run tauri build -- --debug
+    Assert-LastExit "Tauri build"
     Write-Ok "Tauri build complete"
 }
 

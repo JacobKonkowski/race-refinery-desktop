@@ -108,8 +108,6 @@ impl RuleSet {
         self.tyres.apply_mark(ctx, mark);
 
         if matches!(mark, Mark::LapComplete | Mark::InvalidLap) {
-            let start = self.pace.fuel_at_lap_start();
-            self.fuel.record_fuel_use(start, ctx.snap.fuel_level);
             if settings.audio_fuel_race_enabled {
                 self.fuel.reset_fuel_low_after_lap();
             }

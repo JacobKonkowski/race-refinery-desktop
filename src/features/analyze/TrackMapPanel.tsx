@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getLapTraces } from "../../shared/api";
 import { useThemeColors } from "../../shared/ThemeProvider";
 import { hasRacingLine } from "../../shared/trackMap";
-import type { LapSummary, TracePoint, TrackOutline } from "../../shared/types";
+import type { CornerDelta, LapSummary, TracePoint, TrackOutline } from "../../shared/types";
 import { TrackMapWidget } from "../../widgets";
 import type { TrackMapMode } from "../../widgets";
 import { compareMode } from "./compareMode";
@@ -12,44 +12,43 @@ interface Props {
   track: string;
   candidate: LapSummary | null;
   reference: LapSummary | null;
-  /** Lap fraction hovered on the compare charts. */
+  /** Corners of the current comparison; empty when there is only one lap. */
+  corners: CornerDelta[];
+  /** Lap fraction under the pointer on the traces. */
   highlightPct: number | null;
   /** Corner the map should zoom to; `seq` changes on every request. */
   focus: { pct: number; seq: number } | null;
 }
 
+const MODE_LABELS: Record<TrackMapMode, string> = {
+  loss: "Time",
+  compare: "Lines",
+  pedal: "Pedals",
+};
+
 /**
- * Track map for the selected session: pedal zones for the studied lap, or
- * racing line(s) — one alone in solo mode, or candidate + reference overlaid.
- * Prefers Lines when GPS is available unless the user pins a mode.
+ * Track map for the compared laps: where time went, racing lines, or pedal
+ * zones. Shows the first of those with data unless the user picks one.
  */
 export function TrackMapPanel({
   outline,
   track,
   candidate,
   reference,
+  corners,
   highlightPct,
   focus,
 }: Props) {
-  const [mode, setMode] = useState<TrackMapMode>("pedal");
-  const [modePinned, setModePinned] = useState(false);
+  const [picked, setPicked] = useState<TrackMapMode | null>(null);
   const [traces, setTraces] = useState<Record<number, TracePoint[]>>({});
-  const panelRef = useRef<HTMLDivElement>(null);
+  const colors = useThemeColors();
 
   const solo = compareMode(candidate, reference) === "solo";
-  // Solo (ref only or Cand === Ref): one line — don't pass the same lap twice.
+  // Solo (B only, or A === B): one line — don't pass the same lap twice.
   const lineCandidate = solo ? null : candidate;
   const pedalLap = candidate ?? reference;
 
-  // The corner table sits below the map; bring the map into view on focus.
-  useEffect(() => {
-    if (focus) panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [focus]);
-
-  // New track/session: allow auto Lines again.
-  useEffect(() => {
-    setModePinned(false);
-  }, [track]);
+  useEffect(() => setPicked(null), [track]);
 
   const candidateId = candidate?.id ?? null;
   const referenceId = reference?.id ?? null;
@@ -63,9 +62,7 @@ export function TrackMapPanel({
     let active = true;
     getLapTraces(ids)
       .then((loaded) => {
-        if (active) {
-          setTraces(Object.fromEntries(loaded.map((t) => [t.lapId, t.points])));
-        }
+        if (active) setTraces(Object.fromEntries(loaded.map((t) => [t.lapId, t.points])));
       })
       .catch(() => {
         if (active) setTraces({});
@@ -75,98 +72,99 @@ export function TrackMapPanel({
     };
   }, [candidateId, referenceId]);
 
-  const referenceTraces = referenceId == null ? null : traces[referenceId] ?? null;
-  const lineCandidateId = lineCandidate?.id ?? null;
-  const lineCandidateTraces =
-    lineCandidateId == null ? null : traces[lineCandidateId] ?? null;
-  // Pedal mode needs a "studied" lap in the candidate slot; solo uses reference.
-  const pedalTraces =
-    pedalLap == null ? null : traces[pedalLap.id] ?? null;
-
+  const pointsOf = (lap: LapSummary | null) => (lap == null ? null : (traces[lap.id] ?? null));
+  const referencePoints = pointsOf(reference);
+  const candidatePoints = pointsOf(lineCandidate);
   const linesAvailable =
-    hasRacingLine(outline, referenceTraces) || hasRacingLine(outline, lineCandidateTraces);
-
-  useEffect(() => {
-    if (modePinned) return;
-    setMode(linesAvailable ? "compare" : "pedal");
-  }, [linesAvailable, modePinned]);
-
-  const pickMode = (next: TrackMapMode) => {
-    setModePinned(true);
-    setMode(next);
+    hasRacingLine(outline, referencePoints) || hasRacingLine(outline, candidatePoints);
+  const available: Record<TrackMapMode, boolean> = {
+    loss: corners.length > 0,
+    compare: linesAvailable,
+    pedal: true,
   };
+  const mode: TrackMapMode =
+    picked && available[picked]
+      ? picked
+      : available.loss
+        ? "loss"
+        : available.compare
+          ? "compare"
+          : "pedal";
 
-  const widgetCandidateTraces = mode === "compare" ? lineCandidateTraces : pedalTraces;
-  const widgetReferenceTraces = mode === "compare" ? referenceTraces : null;
-  const colors = useThemeColors();
+  const deltas = useMemo(
+    () => corners.map((c) => ({ from: c.entryPct, to: c.exitPct, deltaMs: c.timeDeltaMs })),
+    [corners],
+  );
 
   return (
-    <div className="panel" ref={panelRef}>
-      <div className="panel-header">
-        <h2>Track Map</h2>
-        <span className="muted">{track}</span>
-        <div className="btn-row" style={{ marginLeft: "auto" }}>
-          <button
-            type="button"
-            className={`btn btn-sm${mode === "pedal" ? " btn-primary" : ""}`}
-            onClick={() => pickMode("pedal")}
-          >
-            Pedals
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm${mode === "compare" ? " btn-primary" : ""}`}
-            onClick={() => pickMode("compare")}
-            disabled={!linesAvailable}
-            title={
-              linesAvailable
-                ? solo || !lineCandidate
-                  ? "Show reference racing line"
-                  : "Overlay candidate and reference racing lines"
-                : "Needs a lap with GPS — re-import this session's IBT"
-            }
-          >
-            Lines
-          </button>
+    <section className="an-card" aria-label="Track map">
+      <div className="an-card-head">
+        <h2 className="section-title">Track</h2>
+        <span className="an-spacer" />
+        <div className="seg" role="group" aria-label="Map view">
+          {(Object.keys(MODE_LABELS) as TrackMapMode[]).map((m) => (
+            <button
+              key={m}
+              type="button"
+              className={mode === m ? "on" : ""}
+              aria-pressed={mode === m}
+              disabled={!available[m]}
+              title={
+                available[m]
+                  ? undefined
+                  : m === "loss"
+                    ? "Compare two laps to see time by corner"
+                    : "Needs a lap with GPS; re-import this session's IBT"
+              }
+              onClick={() => setPicked(m)}
+            >
+              {MODE_LABELS[m]}
+            </button>
+          ))}
         </div>
       </div>
-      <div className="panel-body">
-        <div className="analyze-trackmap">
-          <TrackMapWidget
-            outline={outline}
-            candidateTraces={widgetCandidateTraces}
-            referenceTraces={widgetReferenceTraces}
-            mode={mode}
-            highlightPct={highlightPct}
-            interactive
-            focusPct={focus?.pct ?? null}
-            focusSeq={focus?.seq}
-          />
-        </div>
-        <p className="muted analyze-trackmap-legend">
-          {mode === "pedal" ? (
-            <>
-              <span className="swatch" style={{ background: colors.pedalBrake }} /> Brake
-              <span className="swatch" style={{ background: colors.pedalThrottle }} /> Throttle
-              <span className="swatch" style={{ background: colors.pedalCoast }} /> Coast
-              {pedalLap ? ` — L ${pedalLap.lapNumber}` : " — select a lap"}
-            </>
-          ) : solo || !lineCandidate ? (
-            <>
-              <span className="swatch" style={{ background: colors.mapReference }} /> Reference
-              {reference ? ` — L ${reference.lapNumber}` : null}
-            </>
-          ) : (
-            <>
-              <span className="swatch" style={{ background: colors.mapCandidate }} /> Candidate
-              <span className="swatch" style={{ background: colors.mapReference }} /> Reference
-            </>
-          )}
-          <span className="analyze-trackmap-help">
-            Scroll to zoom · drag to pan · double-click to reset
-          </span>
-        </p>
+      <div className="an-map">
+        <TrackMapWidget
+          outline={outline}
+          candidateTraces={
+            mode === "compare" ? candidatePoints : mode === "pedal" ? pointsOf(pedalLap) : null
+          }
+          referenceTraces={mode === "compare" ? referencePoints : null}
+          mode={mode}
+          cornerDeltas={mode === "loss" ? deltas : undefined}
+          highlightPct={highlightPct}
+          interactive
+          focusPct={focus?.pct ?? null}
+          focusSeq={focus?.seq}
+        />
       </div>
-    </div>
+      <p className="muted small an-map-legend">
+        {mode === "loss" ? (
+          <>
+            <Swatch color={colors.slow} /> A lost time <Swatch color={colors.fast} /> A gained
+          </>
+        ) : mode === "pedal" ? (
+          <>
+            <Swatch color={colors.pedalBrake} /> Brake <Swatch color={colors.pedalThrottle} />{" "}
+            Throttle <Swatch color={colors.pedalCoast} /> Coast
+            {pedalLap ? ` · Lap ${pedalLap.lapNumber}` : ""}
+          </>
+        ) : (
+          <>
+            {lineCandidate ? (
+              <>
+                <Swatch color={colors.mapCandidate} /> A{" "}
+              </>
+            ) : null}
+            <Swatch color={colors.mapReference} /> B
+          </>
+        )}
+        <span className="an-map-help">Scroll to zoom, drag to pan</span>
+      </p>
+    </section>
   );
+}
+
+function Swatch({ color }: { color: string }) {
+  return <span className="swatch" style={{ background: color }} aria-hidden />;
 }

@@ -179,6 +179,20 @@ mod windows_impl {
             .replace('/', "\\")
     }
 
+    /// Install copies the layer to AppData and registers that copy.
+    fn is_staged_manifest(registered: &str) -> bool {
+        let staged = staged_layer_dir().join(MANIFEST_FILE);
+        registry_manifest_path(Path::new(registered))
+            .eq_ignore_ascii_case(&registry_manifest_path(&staged))
+    }
+
+    /// The bundle ships a layer that differs from the installed copy.
+    fn staged_dll_outdated(bundle_manifest_path: &str) -> bool {
+        let bundled = std::fs::read(dll_path_for_manifest(bundle_manifest_path));
+        let staged = std::fs::read(staged_layer_dir().join(LAYER_DLL));
+        matches!((bundled, staged), (Ok(b), Ok(s)) if b != s)
+    }
+
     fn stage_layer_from_bundle(bundle_manifest_path: &str) -> anyhow::Result<PathBuf> {
         let bundle_manifest = Path::new(bundle_manifest_path);
         let bundle_dll = dll_path_for_manifest(bundle_manifest_path);
@@ -350,10 +364,16 @@ mod windows_impl {
                      to copy the DLL into AppData (RaceLab installs under Program Files)."
                         .into(),
                 );
-            } else if manifest_path.as_ref() != Some(reg) {
+            } else if !is_staged_manifest(reg) {
                 issues.push(format!(
                     "Registry points to {reg}. Reinstall if you moved or rebuilt Race Refinery."
                 ));
+            } else if staged_dll_outdated(bundle_manifest_path) {
+                issues.push(
+                    "The installed VR layer is from another Race Refinery version. Close iRacing \
+                     and click Reinstall VR layer."
+                        .into(),
+                );
             }
         }
 

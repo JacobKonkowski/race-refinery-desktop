@@ -1,6 +1,6 @@
 use pitwall::SessionInfo;
 
-use race_refinery_telemetry::SectorBoundary;
+use race_refinery_telemetry::{track_identity, SectorBoundary};
 
 use super::competitors::{build_roster, RosterEntry};
 use super::lap_signals::{is_flying_lap, lap_completed};
@@ -9,6 +9,10 @@ use super::sector_state::{
     current_sector_from_pct, display_sector_boundaries, sector_count, SectorSplitState,
 };
 use super::snapshot::{LiveSectorProgress, LiveSnapshot};
+
+/// How close to start/finish a frame must be to count as the start of a lap.
+const LAP_CHANGE_LINE_PCT: f32 = 0.05;
+const JOIN_LINE_PCT: f32 = 0.01;
 
 #[derive(Default)]
 struct LapAccum {
@@ -47,7 +51,7 @@ impl LiveTracker {
             session_type: String::new(),
             current_lap: 0,
             lap_start_time: 0.0,
-            sector_state: SectorSplitState::new(&[], 0.0, 0.0),
+            sector_state: SectorSplitState::idle(),
             sector_state_active: false,
             prev_lap_dist_pct: None,
             prev_session_time: None,
@@ -92,7 +96,7 @@ impl LiveTracker {
     pub fn reset_session(&mut self) {
         self.current_lap = 0;
         self.lap_start_time = 0.0;
-        self.sector_state = SectorSplitState::new(&[], 0.0, 0.0);
+        self.sector_state = SectorSplitState::idle();
         self.sector_state_active = false;
         self.prev_lap_dist_pct = None;
         self.prev_session_time = None;
@@ -109,11 +113,13 @@ impl LiveTracker {
                 self.player_car_idx = idx;
             }
         }
-        self.track = if session.weekend_info.track_display_name.is_empty() {
-            session.weekend_info.track_name.clone()
+        let weekend = &session.weekend_info;
+        let name = if weekend.track_display_name.is_empty() {
+            &weekend.track_name
         } else {
-            session.weekend_info.track_display_name.clone()
+            &weekend.track_display_name
         };
+        self.track = track_identity(name, weekend.track_config_name.as_deref());
         self.car = extract_car_name(session);
         let idx = session.session_info.current_session_num;
         self.session_type = session
@@ -155,16 +161,25 @@ impl LiveTracker {
                 ));
                 self.last_finished_completed = completed;
             }
+            // Joining the session, or a tow that bumps the counter, lands mid-lap:
+            // only a frame beside the line observed the lap's start.
+            let tolerance = if self.current_lap > 0 && frame.lap == self.current_lap + 1 {
+                LAP_CHANGE_LINE_PCT
+            } else {
+                JOIN_LINE_PCT
+            };
+            let pct = frame.lap_dist_pct;
+            let at_line = (0.0..=tolerance).contains(&pct) || pct >= 1.0 - tolerance;
             self.current_lap = frame.lap;
             self.lap_start_time = frame.session_time;
             // Lap counter can increment before LapDistPct wraps; treat high pct as lap start.
-            let start_pct = if frame.lap_dist_pct > 0.9 {
+            let start_pct = if at_line && pct > 0.5 {
                 0.0
             } else {
                 frame.lap_dist_pct
             };
             self.sector_state
-                .reset_lap(bounds, frame.session_time, start_pct);
+                .reset_lap(bounds, frame.session_time, start_pct, at_line);
             self.sector_state_active = true;
             self.lap_accum = LapAccum::default();
             self.prev_lap_dist_pct = Some(frame.lap_dist_pct);
@@ -362,8 +377,37 @@ mod tests {
         tracker.update(&frame(1, 0.50, 50.0), &bounds);
         assert_eq!(tracker.completed_sectors().len(), 0);
         tracker.update(&frame(1, 0.73, 72.0), &bounds);
-        assert_eq!(tracker.completed_sectors().len(), 1);
-        assert_eq!(tracker.completed_sectors()[0].0, 2);
+        // S2 began before we joined, so only S3 is a whole sector.
+        assert_eq!(tracker.completed_sectors().len(), 0);
+        tracker.update(&frame(2, 0.01, 100.0), &bounds);
+        let finished = tracker.pending_lap_sectors.clone().unwrap();
+        assert_eq!(finished.iter().map(|s| s.0).collect::<Vec<_>>(), vec![3]);
+    }
+
+    #[test]
+    fn joining_in_the_last_sector_records_nothing() {
+        let mut tracker = LiveTracker::new();
+        let bounds = default_bounds();
+        tracker.update(&frame(1, 0.95, 95.0), &bounds);
+        tracker.update(&frame(2, 0.01, 100.0), &bounds);
+        assert_eq!(tracker.pending_lap_sectors, Some(Vec::new()));
+        tracker.update(&frame(2, 0.35, 134.0), &bounds);
+        assert_eq!(tracker.completed_sectors()[0].0, 1);
+    }
+
+    #[test]
+    fn tow_to_the_pits_records_no_sector() {
+        let mut tracker = LiveTracker::new();
+        let bounds = default_bounds();
+        tracker.update(&frame(1, 0.0, 0.0), &bounds);
+        tracker.update(&frame(1, 0.20, 15.0), &bounds);
+        tracker.update(&frame(1, 0.95, 15.1), &bounds);
+        assert!(tracker.completed_sectors().is_empty());
+        // The sim reports -1 while the car is out of the world.
+        tracker.update(&frame(1, -1.0, 16.0), &bounds);
+        tracker.update(&frame(1, 0.95, 16.1), &bounds);
+        tracker.update(&frame(2, 0.01, 60.0), &bounds);
+        assert_eq!(tracker.pending_lap_sectors, Some(Vec::new()));
     }
 
     #[test]

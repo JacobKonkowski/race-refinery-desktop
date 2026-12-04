@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   checkIracingConfig,
+  compareLaps,
   getSession,
+  listPersonalBests,
+  listSessions,
   loadLaps,
   reimportSession,
 } from "../../shared/api";
@@ -12,51 +15,52 @@ import {
   type AnalyzeOpen,
 } from "../../shared/analyzeOpen";
 import { formatDate } from "../../shared/format";
-import { navigateToFeature } from "../../shared/navigation";
+import { HeaderSlot } from "../../shared/HeaderSlot";
+import { openSessionPicker } from "../../shared/sessionPicker";
 import { showToast } from "../../shared/toast";
-import { useTrackMap } from "../../shared/useTrackMap";
 import type {
+  CornerDelta,
   IracingConfigCheck,
+  LapComparison,
   LapSummary,
+  PersonalBest,
   SessionDetail,
   SetLap,
-  TrackOutline,
 } from "../../shared/types";
-import { ComparePanel } from "./ComparePanel";
+import { useTrackMap } from "../../shared/useTrackMap";
+import { findPersonalBest, newestSession } from "../home/homeStats";
+import { compareMode } from "./compareMode";
 import { ConfigBanner } from "./ConfigBanner";
+import { CornerPanel } from "./CornerPanel";
+import { CornerTable, SectorTable } from "./CornerTable";
 import { FuelTirePanel } from "./FuelTirePanel";
 import { InsightsStrip } from "./InsightsStrip";
+import { defaultCandidateLap, defaultReferenceLap } from "./lapMarks";
+import { LapRail } from "./LapRail";
+import { LapSlots, type Slot } from "./LapSlots";
 import { LapTable } from "./LapTable";
-import { SessionHeader } from "./SessionHeader";
+import { LossStrip } from "./LossStrip";
+import { computeSessionStats } from "./sessionStats";
+import { FULL_LAP, zoomToCorner, type Range } from "./traceMath";
+import { TraceStack } from "./TraceStack";
 import { TrackMapPanel } from "./TrackMapPanel";
-import { computeSessionStats, type SessionStats } from "./sessionStats";
+import { useImportActions } from "./useImportActions";
 
-/** Fastest pace-eligible lap in the session (the default compare reference). */
-function defaultReferenceLap(laps: LapSummary[]): LapSummary | null {
-  return laps
-    .filter((l) => l.paceEligible && l.lapTimeMs != null)
-    .reduce<LapSummary | null>((best, l) => {
-      if (!best || (l.lapTimeMs ?? Infinity) < (best.lapTimeMs ?? Infinity)) return l;
-      return best;
-    }, null);
+/** A reference lap that isn't in the open session (the all-time best). */
+interface ExternalLap {
+  lap: LapSummary;
+  sessionDate: string;
 }
 
-function setGroupLabel(rows: SetLap[]): (lap: LapSummary) => {
-  key: string;
-  label: string;
-  date: string;
-  car: string;
-  sessionType: string;
-} {
+function outingLabel(rows: SetLap[]) {
   const byId = new Map(rows.map((row) => [row.lap.id, row]));
-  return (lap) => {
+  return (lap: LapSummary) => {
     const row = byId.get(lap.id);
+    const date = row ? formatDate(row.sessionDate) : "";
     return {
       key: `${row?.sessionId ?? 0}:${lap.sessionNum}`,
-      label: [row ? formatDate(row.sessionDate) : "", row?.car ?? "", lap.sessionType]
-        .filter(Boolean)
-        .join(" · "),
-      date: row ? formatDate(row.sessionDate) : "",
+      label: [date, row?.car ?? "", lap.sessionType].filter(Boolean).join(" · "),
+      date,
       car: row?.car ?? "",
       sessionType: lap.sessionType,
     };
@@ -65,442 +69,514 @@ function setGroupLabel(rows: SetLap[]): (lap: LapSummary) => {
 
 export function AnalyzePage() {
   const [open, setOpen] = useState<AnalyzeOpen>(() => getAnalyzeOpen());
-  const [selectionRows, setSelectionRows] = useState<SetLap[]>([]);
-  const [selectionError, setSelectionError] = useState<string | null>(null);
-  const [detail, setSession] = useState<SessionDetail | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detail, setDetail] = useState<SessionDetail | null>(null);
+  const [rows, setRows] = useState<SetLap[]>([]);
+  /** The open request the loaded laps belong to. */
+  const [loadedFor, setLoadedFor] = useState<AnalyzeOpen | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [noSessions, setNoSessions] = useState(false);
+  const [bests, setBests] = useState<PersonalBest[]>([]);
   const [candidateLapId, setCandidateLapId] = useState<number | null>(null);
   const [referenceLapId, setReferenceLapId] = useState<number | null>(null);
-  const [config, setConfig] = useState<IracingConfigCheck | null>(null);
-  /** Lap fraction hovered on the compare charts, mirrored on the track map. */
-  const [highlightPct, setHighlightPct] = useState<number | null>(null);
-  /** Corner-table / chart focus: zoom the map there. `seq` re-triggers the same pct. */
-  const [mapFocus, setMapFocus] = useState<{ pct: number; seq: number } | null>(null);
-  const focusMapAt = useCallback(
-    (pct: number) => setMapFocus((prev) => ({ pct, seq: (prev?.seq ?? 0) + 1 })),
-    [],
-  );
+  const [external, setExternal] = useState<ExternalLap | null>(null);
   const [reimporting, setReimporting] = useState(false);
-  const [paceOnly, setPaceOnly] = useState(false);
-  const [moreLapColumns, setMoreLapColumns] = useState(false);
-  /** Lap-id key already loaded into `selectionRows`, so a save does not fetch twice. */
-  const loadedKey = useRef("");
-  const [settledKey, setSettledKey] = useState("");
-  const pendingCandidate = useRef<number | null>(null);
 
   useEffect(() => subscribeAnalyzeOpen(() => setOpen(getAnalyzeOpen())), []);
+
+  // Nothing asked for: start on the session driven last.
+  useEffect(() => {
+    if (open.kind !== "empty") return;
+    let active = true;
+    listSessions()
+      .then((sessions) => {
+        if (!active) return;
+        const newest = newestSession(sessions);
+        if (newest) openSessionInAnalyze(newest.id);
+        else setNoSessions(true);
+      })
+      .catch((e) => active && setLoadError(String(e)));
+    return () => {
+      active = false;
+    };
+  }, [open.kind]);
+
+  useEffect(() => {
+    if (open.kind === "empty") return;
+    let active = true;
+    setLoadError(null);
+    const apply = (laps: LapSummary[], wanted: number | null) => {
+      const ref = defaultReferenceLap(laps);
+      const asked = laps.find((l) => l.id === wanted) ?? null;
+      setReferenceLapId(ref?.id ?? null);
+      setCandidateLapId((asked ?? defaultCandidateLap(laps, ref))?.id ?? null);
+      setExternal(null);
+      setLoadedFor(open);
+    };
+    const load =
+      open.kind === "session"
+        ? getSession(open.sessionId).then((d) => {
+            if (!active) return;
+            setRows([]);
+            setDetail(d);
+            apply(d?.laps ?? [], open.candidateLapId);
+          })
+        : loadLaps(open.lapIds).then((next) => {
+            if (!active) return;
+            setDetail(null);
+            setRows(next);
+            apply(
+              next.map((r) => r.lap),
+              null,
+            );
+          });
+    load.catch((e) => {
+      if (!active) return;
+      setLoadError(String(e));
+      showToast(`Failed to load laps: ${String(e)}`, "error");
+    });
+    listPersonalBests()
+      .then((b) => active && setBests(b))
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
+  const laps = useMemo(
+    () => (open.kind === "selection" ? rows.map((r) => r.lap) : (detail?.laps ?? [])),
+    [open.kind, rows, detail],
+  );
+  const groupLabel = useMemo(
+    () => (open.kind === "selection" ? outingLabel(rows) : undefined),
+    [open.kind, rows],
+  );
+  const pb = useMemo(
+    () => (detail ? findPersonalBest(bests, detail.session) : null),
+    [bests, detail],
+  );
+
+  const selectReference = useCallback((id: number) => {
+    setExternal(null);
+    setReferenceLapId(id);
+  }, []);
+
+  const selectPersonalBest = useCallback(async () => {
+    if (!pb) return;
+    if (laps.some((l) => l.id === pb.lapId)) {
+      selectReference(pb.lapId);
+      return;
+    }
+    try {
+      const [row] = await loadLaps([pb.lapId]);
+      if (!row) throw new Error("lap not found");
+      setExternal({ lap: row.lap, sessionDate: row.sessionDate });
+      setReferenceLapId(row.lap.id);
+    } catch (e) {
+      showToast(`Could not load your all-time best: ${String(e)}`, "error");
+    }
+  }, [pb, laps, selectReference]);
+
+  const handleReimport = async (sessionId: number) => {
+    setReimporting(true);
+    try {
+      openSessionInAnalyze(await reimportSession(sessionId));
+      showToast("Session re-imported with the latest analysis.", "success");
+    } catch (e) {
+      showToast(String(e), "error");
+    } finally {
+      setReimporting(false);
+    }
+  };
+
+  const selection = open.kind === "selection" ? open : null;
+  const track = selection ? selection.track : (detail?.session.track ?? "");
+  const title = selection
+    ? selection.name.trim() || "Selection"
+    : detail?.session.track || (open.kind === "session" ? "Unknown track" : "Choose a session");
+  const subtitle = selection
+    ? `${selection.track} · ${laps.length} laps`
+    : detail
+      ? [detail.session.car, sessionTypes(detail), formatDate(detail.session.sessionDate)]
+          .filter(Boolean)
+          .join(" · ")
+      : "";
+
+  let body: ReactNode;
+  if (loadError) {
+    body = <Message title="Could not load these laps" text={loadError} />;
+  } else if (noSessions) {
+    body = <NoSessions />;
+  } else if (loadedFor !== open) {
+    body = <div className="loading">Loading laps…</div>;
+  } else if (laps.length === 0) {
+    body = <Message title="No laps here" text="Choose another session with Ctrl K." />;
+  } else {
+    body = (
+      <Workspace
+        key={open.kind === "empty" ? 0 : open.openSeq}
+        laps={laps}
+        track={track}
+        pb={pb}
+        wholeSession={selection == null}
+        groupLabel={groupLabel}
+        candidate={laps.find((l) => l.id === candidateLapId) ?? null}
+        reference={
+          laps.find((l) => l.id === referenceLapId) ??
+          (external?.lap.id === referenceLapId ? external.lap : null)
+        }
+        referenceDate={external?.lap.id === referenceLapId ? external.sessionDate : null}
+        focusPct={open.kind === "session" ? (open.focusPct ?? null) : null}
+        onSelectCandidate={setCandidateLapId}
+        onSelectReference={selectReference}
+        onPersonalBest={() => void selectPersonalBest()}
+      />
+    );
+  }
+
+  return (
+    <>
+      <HeaderSlot side="left">
+        <button
+          type="button"
+          className="an-session"
+          onClick={openSessionPicker}
+          title={detail ? `${detail.session.ibtPath}\nClick to switch session` : "Switch session"}
+        >
+          <span className="an-session-text">
+            <span className="an-session-title">{title}</span>
+            <span className="an-session-sub">{subtitle}</span>
+          </span>
+          <svg
+            aria-hidden
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+          >
+            <path d="M6 9l6 6 6-6" />
+          </svg>
+        </button>
+        <span className="an-session-hint">
+          Switch session <kbd>Ctrl K</kbd>
+        </span>
+      </HeaderSlot>
+      {detail ? (
+        <HeaderSlot side="actions">
+          <button
+            type="button"
+            className="btn"
+            disabled={reimporting}
+            title="Re-analyze this session's IBT with the latest analysis"
+            onClick={() => void handleReimport(detail.session.id)}
+          >
+            {reimporting ? "Re-importing…" : "Re-import"}
+          </button>
+        </HeaderSlot>
+      ) : null}
+      {body}
+    </>
+  );
+}
+
+function sessionTypes(detail: SessionDetail): string {
+  return [...new Set(detail.laps.map((l) => l.sessionType).filter(Boolean))].join(" → ");
+}
+
+function Message({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="empty-state">
+      <h2>{title}</h2>
+      <p className="muted">{text}</p>
+    </div>
+  );
+}
+
+function NoSessions() {
+  const { busy, handleImport, handleScan } = useImportActions();
+  const [config, setConfig] = useState<IracingConfigCheck | null>(null);
 
   useEffect(() => {
     checkIracingConfig().then(setConfig).catch(() => undefined);
   }, []);
 
-  useEffect(() => {
-    if (open.kind !== "session") {
-      setSession(null);
-      setLoadingDetail(false);
-      return;
-    }
-    const sessionId = open.sessionId;
-    pendingCandidate.current = open.candidateLapId;
-    let cancelled = false;
-    setLoadingDetail(true);
-    getSession(sessionId)
-      .then((d) => {
-        if (cancelled) return;
-        setSession(d);
-        const ref = d ? defaultReferenceLap(d.laps) : null;
-        setReferenceLapId(ref?.id ?? null);
-        const wanted = pendingCandidate.current;
-        setCandidateLapId(
-          wanted != null && d?.laps.some((lap) => lap.id === wanted) ? wanted : null,
-        );
-        setMapFocus(null);
-      })
-      .catch((e) => {
-        console.error("getSession failed", e);
-        showToast(`Failed to load session: ${String(e)}`, "error");
-        setSession(null);
-      })
-      .finally(() => !cancelled && setLoadingDetail(false));
-    return () => {
-      cancelled = true;
-    };
-  }, [open]);
-
-  useEffect(() => {
-    if (open.kind !== "session" || detail == null || detail.session.id !== open.sessionId) return;
-    setReferenceLapId((prev) =>
-      prev != null && detail.laps.some((lap) => lap.id === prev)
-        ? prev
-        : (defaultReferenceLap(detail.laps)?.id ?? null),
-    );
-    setCandidateLapId((prev) =>
-      prev != null && detail.laps.some((lap) => lap.id === prev) ? prev : null,
-    );
-  }, [open, detail]);
-
-  const selectionKey =
-    open.kind === "selection" ? `${open.openSeq}:${open.lapIds.join(",")}` : "";
-
-  useEffect(() => {
-    if (open.kind !== "selection") return;
-    if (open.lapIds.length === 0) {
-      loadedKey.current = "";
-      setSettledKey("");
-      setSelectionRows([]);
-      setSelectionError(null);
-      return;
-    }
-    if (loadedKey.current === selectionKey) return;
-    const ids = open.lapIds;
-    let cancelled = false;
-    setSelectionError(null);
-    loadLaps(ids)
-      .then((rows) => {
-        if (cancelled) return;
-        loadedKey.current = selectionKey;
-        setSettledKey(selectionKey);
-        setSelectionRows(rows);
-        const nextLaps = rows.map((row) => row.lap);
-        setReferenceLapId((prev) =>
-          prev != null && nextLaps.some((lap) => lap.id === prev)
-            ? prev
-            : (defaultReferenceLap(nextLaps)?.id ?? null),
-        );
-        setCandidateLapId((prev) =>
-          prev != null && nextLaps.some((lap) => lap.id === prev) ? prev : null,
-        );
-        setMapFocus(null);
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        console.error("loadLaps failed", e);
-        loadedKey.current = "";
-        setSettledKey(selectionKey);
-        setSelectionRows([]);
-        setSelectionError(String(e));
-        showToast(`Failed to load laps: ${String(e)}`, "error");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open.kind, selectionKey]);
-
-  const handleReimport = useCallback(
-    async (sessionId: number) => {
-      setReimporting(true);
-      try {
-        const newId = await reimportSession(sessionId);
-        openSessionInAnalyze(newId);
-        showToast("Session re-imported with the latest analysis.", "success");
-      } catch (e) {
-        showToast(String(e), "error");
-      } finally {
-        setReimporting(false);
-      }
-    },
-    [],
-  );
-
-  const laps = detail?.laps ?? [];
-  const stats = useMemo(() => computeSessionStats(laps), [laps]);
-  const sessionTypes = useMemo(
-    () => [...new Set(laps.map((l) => l.sessionType).filter(Boolean))],
-    [laps],
-  );
-  const selection = open.kind === "selection" ? open : null;
-  const selectionLaps = selectionRows.map((row) => row.lap);
-  const selectionReady =
-    selection != null &&
-    settledKey === `${selection.openSeq}:${selection.lapIds.join(",")}` &&
-    selectionError == null;
-  const visibleLaps = selection && selectionReady ? selectionLaps : laps;
-  const mapTrack = selection && selection.lapIds.length > 0 ? selection.track : detail?.session.track;
-  const trackMap = useTrackMap(mapTrack);
-  const hasEligible = useMemo(() => laps.some((l) => l.paceEligible), [laps]);
-  const okChannelPresent = useMemo(() => laps.some((l) => l.deltaBestOk !== null), [laps]);
-  const candidate = visibleLaps.find((l) => l.id === candidateLapId) ?? null;
-  const reference = visibleLaps.find((l) => l.id === referenceLapId) ?? null;
-
-  return (
-    <div className="analyze analyze-solo">
-      <div className="analyze-workspace">
-        {open.kind === "empty" ? (
-          <EmptyAnalyze config={config} />
-        ) : selection ? (
-          selection.lapIds.length === 0 ? (
-            <EmptyAnalyze config={config} />
-          ) : !selectionReady && selectionError ? (
-            <div className="loading">{selectionError}</div>
-          ) : !selectionReady ? (
-            <div className="loading">Loading laps…</div>
-          ) : (
-            <CompareWorkspace
-              header={
-                <div className="session-header">
-                  <div>
-                    <h2>{selection.name.trim() || "Selection"}</h2>
-                    <div className="muted">
-                      {selection.track} · {selection.lapIds.length} lap
-                      {selection.lapIds.length === 1 ? "" : "s"}
-                    </div>
-                  </div>
-                  <ChangeLibraryLink />
-                </div>
-              }
-              laps={selectionLaps}
-              track={selection.track}
-              trackMap={trackMap}
-              candidate={candidate}
-              reference={reference}
-              candidateLapId={candidateLapId}
-              referenceLapId={referenceLapId}
-              onSelectCandidate={setCandidateLapId}
-              onSelectReference={setReferenceLapId}
-              onHoverDistPct={setHighlightPct}
-              onFocusDistPct={focusMapAt}
-              highlightPct={highlightPct}
-              mapFocus={mapFocus}
-              paceOnly={paceOnly}
-              onPaceOnly={setPaceOnly}
-              moreLapColumns={moreLapColumns}
-              onMoreLapColumns={() => setMoreLapColumns((v) => !v)}
-              showInsights={false}
-              showFuel={false}
-              sameSubsession={false}
-              deltaHeading="Δ Set"
-              groupLabel={setGroupLabel(selectionRows)}
-            />
-          )
-        ) : loadingDetail ? (
-          <div className="loading">Loading session…</div>
-        ) : !detail ? (
-          <div className="loading">
-            Session not found.{" "}
-            <button type="button" className="btn btn-ghost" onClick={() => navigateToFeature("library")}>
-              Open Lap Library
-            </button>
-          </div>
-        ) : (
-          <CompareWorkspace
-            header={
-              <SessionHeader
-                session={detail.session}
-                stats={stats}
-                sessionTypes={sessionTypes}
-                onReimport={() => handleReimport(detail.session.id)}
-                reimporting={reimporting}
-                trailing={<ChangeLibraryLink />}
-              />
-            }
-            notice={
-              !hasEligible && laps.length > 0 && !okChannelPresent ? <ConfigBanner /> : null
-            }
-            laps={laps}
-            track={detail.session.track}
-            trackMap={trackMap}
-            candidate={candidate}
-            reference={reference}
-            candidateLapId={candidateLapId}
-            referenceLapId={referenceLapId}
-            onSelectCandidate={setCandidateLapId}
-            onSelectReference={setReferenceLapId}
-            onHoverDistPct={setHighlightPct}
-            onFocusDistPct={focusMapAt}
-            highlightPct={highlightPct}
-            mapFocus={mapFocus}
-            paceOnly={paceOnly}
-            onPaceOnly={setPaceOnly}
-            moreLapColumns={moreLapColumns}
-            onMoreLapColumns={() => setMoreLapColumns((v) => !v)}
-            showInsights
-            showFuel
-            stats={stats}
-          />
-        )}
-      </div>
-    </div>
-  );
-}
-
-function ChangeLibraryLink() {
-  return (
-    <button
-      type="button"
-      className="btn btn-ghost change-library-link"
-      onClick={() => navigateToFeature("library")}
-    >
-      Change in Lap Library
-    </button>
-  );
-}
-
-function CompareWorkspace({
-  header,
-  notice,
-  laps,
-  track,
-  trackMap,
-  candidate,
-  reference,
-  candidateLapId,
-  referenceLapId,
-  onSelectCandidate,
-  onSelectReference,
-  onHoverDistPct,
-  onFocusDistPct,
-  highlightPct,
-  mapFocus,
-  paceOnly,
-  onPaceOnly,
-  moreLapColumns,
-  onMoreLapColumns,
-  showInsights,
-  showFuel,
-  stats,
-  sameSubsession = true,
-  deltaHeading,
-  groupLabel,
-}: {
-  header: ReactNode;
-  notice?: ReactNode;
-  laps: LapSummary[];
-  track: string;
-  trackMap: TrackOutline | null;
-  candidate: LapSummary | null;
-  reference: LapSummary | null;
-  candidateLapId: number | null;
-  referenceLapId: number | null;
-  onSelectCandidate: (id: number) => void;
-  onSelectReference: (id: number) => void;
-  onHoverDistPct: (pct: number | null) => void;
-  onFocusDistPct: (pct: number) => void;
-  highlightPct: number | null;
-  mapFocus: { pct: number; seq: number } | null;
-  paceOnly: boolean;
-  onPaceOnly: (value: boolean) => void;
-  moreLapColumns: boolean;
-  onMoreLapColumns: () => void;
-  showInsights: boolean;
-  showFuel: boolean;
-  stats?: SessionStats;
-  sameSubsession?: boolean;
-  deltaHeading?: string;
-  groupLabel?: (lap: LapSummary) => {
-    key: string;
-    label: string;
-    date: string;
-    car: string;
-    sessionType: string;
-  };
-}) {
-  return (
-    <>
-      <div className="analyze-session-bar panel">{header}</div>
-      {showInsights && stats ? <InsightsStrip stats={stats} /> : null}
-      {notice}
-      <div className="analyze-main">
-        <ComparePanel
-          laps={laps}
-          candidate={candidate}
-          reference={reference}
-          onChangeReference={onSelectReference}
-          onHoverDistPct={onHoverDistPct}
-          onFocusDistPct={onFocusDistPct}
-          sameSubsession={sameSubsession}
-        />
-        <div className="analyze-map-cell">
-          <TrackMapPanel
-            outline={trackMap}
-            track={track}
-            candidate={candidate}
-            reference={reference}
-            highlightPct={highlightPct}
-            focus={mapFocus}
-          />
-        </div>
-      </div>
-      <div className="panel analyze-lap-picker">
-        <div className="panel-header">
-          <h2>Laps</h2>
-          <div className="lap-picker-tools">
-            <label className="lap-filter">
-              <input
-                type="checkbox"
-                checked={paceOnly}
-                onChange={(e) => onPaceOnly(e.target.checked)}
-              />
-              Pace only
-            </label>
-            <button
-              type="button"
-              className={`btn btn-ghost${moreLapColumns ? " on" : ""}`}
-              onClick={onMoreLapColumns}
-            >
-              {moreLapColumns ? "Fewer columns" : "More columns"}
-            </button>
-          </div>
-        </div>
-        <div className="lap-select-help muted">
-          <div className="lap-legend">
-            <span>
-              <span className="swatch cand" /> Click a lap to compare
-            </span>
-            <span>
-              <span className="swatch ref" /> Right-click (or Shift-click) to set reference
-            </span>
-          </div>
-          {candidateLapId != null && (referenceLapId == null || referenceLapId === candidateLapId) ? (
-            <p className="lap-ref-hint">Right-click another lap as reference.</p>
-          ) : null}
-        </div>
-        <div className="panel-body" style={{ padding: 0 }}>
-          <LapTable
-            laps={laps}
-            candidateLapId={candidateLapId}
-            referenceLapId={referenceLapId}
-            onSelectCandidate={onSelectCandidate}
-            onSelectReference={onSelectReference}
-            paceOnly={paceOnly}
-            showTireTemps={moreLapColumns}
-            deltaHeading={deltaHeading}
-            groupLabel={groupLabel}
-          />
-        </div>
-      </div>
-      {showFuel ? (
-        <details className="analyze-secondary panel">
-          <summary>Fuel &amp; tires</summary>
-          <div className="panel-body">
-            <FuelTirePanel laps={laps} />
-          </div>
-        </details>
-      ) : null}
-    </>
-  );
-}
-
-function EmptyAnalyze({ config }: { config: IracingConfigCheck | null }) {
   return (
     <div className="empty-state">
-      <h2>Nothing open yet</h2>
-      <p className="muted">
-        Open a session or lap from Lap Library to start comparing.
-      </p>
+      <h2>No sessions yet</h2>
+      <p className="muted">Import an IBT, or scan your telemetry folder.</p>
       {config && !config.diskEnabled ? (
         <p className="muted">
-          Tip: set <code>irsdkEnableDisk=1</code> in{" "}
-          <code>Documents\iRacing\app.ini</code> to record IBT files.
+          Tip: set <code>irsdkEnableDisk=1</code> in <code>Documents\iRacing\app.ini</code> to record
+          IBT files.
         </p>
       ) : null}
       <div className="empty-actions">
-        <button
-          className="btn btn-primary"
-          onClick={() => navigateToFeature("library")}
-        >
-          Open Lap Library
+        <button type="button" className="btn" onClick={handleScan} disabled={busy}>
+          Scan folder
+        </button>
+        <button type="button" className="btn btn-primary" onClick={handleImport} disabled={busy}>
+          Import IBT
         </button>
       </div>
     </div>
+  );
+}
+
+/** Compare the chosen laps; B alone is compared with itself to reuse one pipeline. */
+function useComparison(candidate: LapSummary | null, reference: LapSummary | null) {
+  const [state, setState] = useState<{ comparison: LapComparison | null; error: string | null }>({
+    comparison: null,
+    error: null,
+  });
+  const referenceId = reference?.id ?? null;
+  const candidateId = candidate?.id ?? referenceId;
+
+  useEffect(() => {
+    if (referenceId == null || candidateId == null) {
+      setState({ comparison: null, error: null });
+      return;
+    }
+    let active = true;
+    compareLaps(candidateId, referenceId)
+      .then((comparison) => active && setState({ comparison, error: null }))
+      .catch((e) => active && setState({ comparison: null, error: String(e) }));
+    return () => {
+      active = false;
+    };
+  }, [candidateId, referenceId]);
+
+  const { comparison } = state;
+  const fresh =
+    comparison?.candidateLapId === candidateId && comparison?.referenceLapId === referenceId;
+  return { comparison: fresh ? comparison : null, error: state.error };
+}
+
+interface WorkspaceProps {
+  laps: LapSummary[];
+  track: string;
+  pb: PersonalBest | null;
+  /** One whole session, rather than laps picked from several. */
+  wholeSession: boolean;
+  groupLabel?: ReturnType<typeof outingLabel>;
+  candidate: LapSummary | null;
+  reference: LapSummary | null;
+  referenceDate: string | null;
+  /** Corner to open on, as a lap fraction. */
+  focusPct: number | null;
+  onSelectCandidate: (id: number) => void;
+  onSelectReference: (id: number) => void;
+  onPersonalBest: () => void;
+}
+
+function Workspace({
+  laps,
+  track,
+  pb,
+  wholeSession,
+  groupLabel,
+  candidate,
+  reference,
+  referenceDate,
+  focusPct,
+  onSelectCandidate,
+  onSelectReference,
+  onPersonalBest,
+}: WorkspaceProps) {
+  const [armed, setArmed] = useState<Slot>("a");
+  const [cleanOnly, setCleanOnly] = useState(false);
+  const [moreColumns, setMoreColumns] = useState(false);
+  const [view, setView] = useState<Range>(FULL_LAP);
+  /** Lap fraction under the pointer, shared by traces and map. */
+  const [cursor, setCursor] = useState<number | null>(null);
+  const [mapFocus, setMapFocus] = useState<{ pct: number; seq: number } | null>(null);
+  /** Apex of the chosen corner; corner numbers can shift between comparisons. */
+  const [chosenApex, setChosenApex] = useState<number | null>(focusPct);
+  const pendingFocus = useRef(focusPct);
+
+  const outline = useTrackMap(track);
+  const stats = useMemo(() => computeSessionStats(laps), [laps]);
+  const sessionBest = useMemo(() => defaultReferenceLap(laps), [laps]);
+  const { comparison, error } = useComparison(candidate, reference);
+  const solo = compareMode(candidate, reference) === "solo";
+  const comparing = !solo && candidate != null && reference != null;
+
+  const corners = useMemo(() => comparison?.corners ?? [], [comparison]);
+  const corner = useMemo(() => pickCorner(corners, chosenApex), [corners, chosenApex]);
+
+  const selectCorner = useCallback((c: CornerDelta) => {
+    setChosenApex(c.apexPct);
+    setView(zoomToCorner(c.entryPct, c.exitPct));
+    setMapFocus((prev) => ({ pct: c.apexPct, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  useEffect(() => {
+    if (pendingFocus.current == null || corners.length === 0) return;
+    const target = pickCorner(corners, pendingFocus.current);
+    pendingFocus.current = null;
+    if (target) selectCorner(target);
+  }, [corners, selectCorner]);
+
+  const pick = (id: number) => (armed === "a" ? onSelectCandidate(id) : onSelectReference(id));
+  const noPaceFlags =
+    wholeSession && !laps.some((l) => l.paceEligible) && laps.every((l) => l.deltaBestOk === null);
+  const traffic =
+    corner != null &&
+    (comparison?.candidateTraffic ?? []).some(
+      (t) => t.distPct >= corner.entryPct && t.distPct <= corner.exitPct,
+    );
+  // The scatter stays inside one sub-session; an outside reference borrows A's.
+  const scatterSession = !wholeSession
+    ? undefined
+    : referenceDate != null
+      ? candidate?.sessionNum
+      : reference?.sessionNum;
+
+  return (
+    <div className="an-grid">
+      <div className="an-col an-col-laps">
+        <LapRail
+          laps={laps}
+          pb={pb}
+          candidateLapId={candidate?.id ?? null}
+          referenceLapId={reference?.id ?? null}
+          onPick={pick}
+          onSelectReference={onSelectReference}
+          cleanOnly={cleanOnly}
+          onCleanOnly={setCleanOnly}
+          groupLabel={groupLabel}
+        />
+      </div>
+
+      <div className="an-col an-col-main">
+        <LapSlots
+          candidate={candidate}
+          reference={reference}
+          referenceDate={referenceDate}
+          pb={pb}
+          sessionBest={sessionBest}
+          theoreticalMs={stats.theoreticalBestMs}
+          armed={armed}
+          onArm={setArmed}
+          onSessionBest={() => sessionBest && onSelectReference(sessionBest.id)}
+          onPersonalBest={onPersonalBest}
+        />
+        {noPaceFlags ? <ConfigBanner /> : null}
+        {reference == null ? (
+          <p className="muted an-empty">Select slot B, then click the lap to compare against.</p>
+        ) : error ? (
+          <p className="slow an-empty">Compare failed: {error}</p>
+        ) : !comparison ? (
+          <p className="muted an-empty">Comparing…</p>
+        ) : (
+          <>
+            {comparing ? (
+              <LossStrip
+                corners={corners}
+                estimated={comparison.timing === "estimated"}
+                selected={corner?.number ?? null}
+                onSelect={selectCorner}
+                onHover={setCursor}
+              />
+            ) : null}
+            {comparison.timing == null ? (
+              <p className="muted an-empty">
+                Not enough trace data on {solo ? "this lap" : "these laps"} to time corners.
+              </p>
+            ) : null}
+            <TraceStack
+              comparison={comparison}
+              solo={solo}
+              labelA={candidate ? `Lap ${candidate.lapNumber}` : ""}
+              labelB={`Lap ${reference.lapNumber}`}
+              view={view}
+              onView={setView}
+              cursor={cursor}
+              onCursor={setCursor}
+            />
+            <details className="an-card an-more">
+              <summary>All corners and sectors</summary>
+              <SectorTable comparison={comparison} solo={solo} />
+              <CornerTable
+                comparison={comparison}
+                solo={solo}
+                selected={corner?.number ?? null}
+                onSelect={selectCorner}
+                onHover={setCursor}
+              />
+            </details>
+          </>
+        )}
+        <details className="an-card an-more">
+          <summary>Lap details</summary>
+          <label className="lap-filter">
+            <input
+              type="checkbox"
+              checked={moreColumns}
+              onChange={(e) => setMoreColumns(e.target.checked)}
+            />
+            Tire temperatures
+          </label>
+          <LapTable
+            laps={laps}
+            candidateLapId={candidate?.id ?? null}
+            referenceLapId={reference?.id ?? null}
+            onSelectCandidate={onSelectCandidate}
+            onSelectReference={onSelectReference}
+            paceOnly={cleanOnly}
+            showTireTemps={moreColumns}
+            deltaHeading={wholeSession ? undefined : "Δ Set"}
+            groupLabel={groupLabel}
+          />
+        </details>
+        {wholeSession ? (
+          <details className="an-card an-more">
+            <summary>Fuel, tires and session notes</summary>
+            <InsightsStrip stats={stats} />
+            <FuelTirePanel laps={laps} />
+          </details>
+        ) : null}
+      </div>
+
+      <aside className="an-col an-col-side" aria-label="Corner detail">
+        <TrackMapPanel
+          outline={outline}
+          track={track}
+          candidate={candidate}
+          reference={reference}
+          corners={comparing ? corners : NO_CORNERS}
+          highlightPct={cursor}
+          focus={mapFocus}
+        />
+        {comparing && corner ? (
+          <CornerPanel
+            corner={corner}
+            laps={laps}
+            candidate={candidate}
+            reference={reference}
+            traffic={traffic}
+            sessionNum={scatterSession}
+          />
+        ) : reference != null && solo ? (
+          <p className="muted an-empty">Click another lap to compare it with B.</p>
+        ) : null}
+      </aside>
+    </div>
+  );
+}
+
+const NO_CORNERS: CornerDelta[] = [];
+
+/** The corner nearest the chosen apex, or the biggest loss when none is chosen. */
+function pickCorner(corners: CornerDelta[], apex: number | null): CornerDelta | null {
+  if (corners.length === 0) return null;
+  return corners.reduce((best, c) =>
+    apex == null
+      ? c.timeDeltaMs > best.timeDeltaMs
+        ? c
+        : best
+      : Math.abs(c.apexPct - apex) < Math.abs(best.apexPct - apex)
+        ? c
+        : best,
   );
 }

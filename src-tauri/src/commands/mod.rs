@@ -15,13 +15,14 @@ use race_refinery_input::InputWatcher;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::analysis::{
-    compare_laps as run_compare, corner_consistency as run_consistency, CompareInput,
-    ConsistencyLap, CornerConsistency, LapComparison, TracePoint, TrackOutline,
+    compare_laps as run_compare, corner_consistency as run_consistency, debrief_corners,
+    CompareInput, ConsistencyLap, CornerConsistency, DebriefCorner, LapComparison, TracePoint,
+    TrackOutline,
 };
 use crate::audio::AudioCoachService;
 use crate::ingest::{
-    check_iracing_config, default_telemetry_dir, run_import, run_reimport, spawn_recent_ibt_import,
-    validate_import_path, ImportHandles,
+    allow_picked_path, check_iracing_config, default_telemetry_dir, is_ibt, run_import,
+    run_reimport, spawn_recent_ibt_import, validate_import_path, ImportHandles,
 };
 use crate::live::{LiveService, LiveSnapshot, LiveStatus, PostSessionImportFn};
 use crate::mcp::{McpService, McpStatus, DEFAULT_MCP_PORT};
@@ -29,8 +30,8 @@ use crate::monitor::MonitorOverlayService;
 use crate::settings::{load_settings, save_settings, AppSettings, ControllerBinding};
 use crate::storage::{
     load_track_map, CategoryMatch, CategoryRule, Database, ImportStatus, IracingConfigCheck,
-    LapCategory, LapSetDetail, LapSetSummary, LapTrace, LibrarySession, SessionDetail,
-    SessionSummary, SetLap,
+    LapCategory, LapSetDetail, LapSetSummary, LapTrace, LibrarySession, PersonalBest,
+    SessionDetail, SessionSummary, SetLap,
 };
 use crate::vr::{NativeVrStatus, VrLayerDiagnostics, VrOverlayService, VrOverlayStatus};
 
@@ -327,6 +328,104 @@ pub fn corner_consistency(
     Ok(run_consistency(&input(&reference), &laps))
 }
 
+/// Fastest laps and sectors per track and car across every session.
+#[tauri::command]
+pub async fn list_personal_bests(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<PersonalBest>, String> {
+    state
+        .import
+        .db
+        .lock()
+        .list_personal_bests()
+        .map_err(|e| e.to_string())
+}
+
+/// Where a typical clean lap lost time against the session's best lap.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDebrief {
+    pub session_id: i64,
+    pub reference_lap_id: i64,
+    /// Sub-session the reference and the measured laps belong to.
+    pub session_num: i32,
+    /// Biggest loss first.
+    pub corners: Vec<DebriefCorner>,
+}
+
+/// Most laps worth reading for one debrief; longer stints are sampled evenly.
+const DEBRIEF_MAX_LAPS: usize = 40;
+
+/// `None` when the session has no pace-eligible lap to measure against.
+#[tauri::command]
+pub async fn session_debrief(
+    state: State<'_, Arc<AppState>>,
+    session_id: i64,
+) -> Result<Option<SessionDebrief>, String> {
+    debrief_session(&state.import.db, session_id)
+}
+
+/// Measure a session's clean laps against its best lap.
+pub fn debrief_session(
+    db: &Mutex<Database>,
+    session_id: i64,
+) -> Result<Option<SessionDebrief>, String> {
+    let detail = db
+        .lock()
+        .get_session(session_id)
+        .map_err(|e| e.to_string())?;
+    let Some(detail) = detail else {
+        return Ok(None);
+    };
+    let best = detail
+        .laps
+        .iter()
+        .filter(|l| l.pace_eligible)
+        .filter_map(|l| Some((l, l.lap_time_ms?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    let Some((best, _)) = best else {
+        return Ok(None);
+    };
+    let clean: Vec<i64> = detail
+        .laps
+        .iter()
+        .filter(|l| {
+            l.id != best.id
+                && l.session_num == best.session_num
+                && l.pace_eligible
+                && !l.on_pit_road_start
+                && !l.on_pit_road_end
+        })
+        .map(|l| l.id)
+        .collect();
+    let picked = clean.len().min(DEBRIEF_MAX_LAPS);
+    let ids = std::iter::once(best.id).chain((0..picked).map(|i| clean[i * clean.len() / picked]));
+
+    // Lock per lap so imports and other reads aren't held up.
+    let mut laps: Vec<(i64, Option<f64>, Vec<TracePoint>)> = Vec::with_capacity(picked + 1);
+    for id in ids {
+        let (time, _, traces, _) = db
+            .lock()
+            .get_lap_compare_data(id)
+            .map_err(|e| e.to_string())?;
+        laps.push((id, time, traces));
+    }
+    let inputs: Vec<ConsistencyLap> = laps
+        .iter()
+        .map(|(lap_id, lap_time_ms, traces)| ConsistencyLap {
+            lap_id: *lap_id,
+            lap_time_ms: *lap_time_ms,
+            traces,
+        })
+        .collect();
+    Ok(Some(SessionDebrief {
+        session_id,
+        reference_lap_id: best.id,
+        session_num: best.session_num,
+        corners: debrief_corners(&inputs[0], &inputs[1..]),
+    }))
+}
+
 #[tauri::command]
 pub async fn import_ibt(
     app: AppHandle,
@@ -336,16 +435,7 @@ pub async fn import_ibt(
     let path_buf = validate_import_path(&path)?;
     run_import(&app, &state.import, path_buf)
         .await
-        .map_err(|e| {
-            let msg = format!("Import failed: {e:#}");
-            {
-                let mut status = state.import.import_status.lock();
-                status.active = false;
-                status.message = msg.clone();
-            }
-            let _ = app.emit("import-status", state.import.import_status.lock().clone());
-            msg
-        })?;
+        .map_err(|e| format!("Import failed: {e:#}"))?;
     Ok(state.import.import_status.lock().message.clone())
 }
 
@@ -366,8 +456,9 @@ pub async fn reimport_session_cmd(
         .ok_or("Session not found")?
         .session
         .ibt_path;
-    let path = validate_import_path(&ibt_path)?;
-    if !path.is_file() {
+    // The stored path was validated (or dialog-picked) when the session was imported.
+    let path = std::path::PathBuf::from(&ibt_path);
+    if !is_ibt(&path) || !path.is_file() {
         return Err(format!("Source IBT no longer exists: {ibt_path}"));
     }
     run_reimport(&app, &state.import, session_id, path)
@@ -398,14 +489,22 @@ pub fn get_import_status(state: State<'_, Arc<AppState>>) -> ImportStatus {
 }
 
 #[tauri::command]
-pub fn pick_ibt_file(app: AppHandle) -> Result<Option<String>, String> {
+pub async fn pick_ibt_file(app: AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let file = app
-        .dialog()
-        .file()
-        .add_filter("iRacing Telemetry", &["ibt"])
-        .blocking_pick_file();
-    Ok(file.map(|f| f.to_string()))
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("iRacing Telemetry", &["ibt"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(file) = picked else {
+        return Ok(None);
+    };
+    let path = file.into_path().map_err(|e| e.to_string())?;
+    allow_picked_path(&path);
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]

@@ -1,6 +1,17 @@
 # Features
 
-Race Refinery exposes features via `src/features/registry.ts`: **Lap Library**, **Analyze**, **Live**, **Voice Studio**, and **Settings**.
+Race Refinery exposes features via `src/features/registry.ts`: **Home**, **Analyze**, **Lap Library**, **Live**, **Overlays**, **Voice Studio**, and **Settings**.
+
+## Home
+
+| Capability | Notes |
+|------------|-------|
+| Last session | Newest session by date: best lap (against other sessions on that track and car), theoretical best, consistency, median fuel |
+| Where the time went | `session_debrief`: the three corners where a typical clean lap loses most to the best lap, with a likely cause. A row opens Analyze on that corner |
+| Personal bests | `list_personal_bests`: best and theoretical lap per track and car, with a best-per-session trend |
+| Ready to drive | Live monitor, telemetry recording, auto-import, VR layer, voice pack |
+
+**Ctrl+K** opens the session picker on every page.
 
 ## Lap Library
 
@@ -15,10 +26,11 @@ Race Refinery exposes features via `src/features/registry.ts`: **Lap Library**, 
 
 | Capability | Notes |
 |------------|--------|
-| Workspace only | No library sidebar. Empty until Lap Library opens a session/lap. Header / empty CTA: **Change in Lap Library** / **Open Lap Library** |
-| Workspace | Session workspace (one outing: compare + map + insights + fuel). Lap picker below (optional Pace-only) |
+| Session | Opens the newest session by default. The header names it and opens the session picker |
+| Lap slots | **A** is compared against **B**. Select a slot, then click a lap; right-click or Shift-click sets B. B starts as the session best and can be the all-time best from another session. Purple = session best, green = all-time best |
+| Time strip | Every corner tinted by time lost or gained. Clicking one zooms the traces and map and shows its detail |
 | Lap table | Shows all loaded laps by default; session type grouping; sectors; `paceEligible`; optional tire columns; traffic tags. **Δ Best** text is banded by % of best × session type (Practice/Qualy/TT/Other: green ≤0.2%, yellow ≤0.5%; Race 2× those cutoffs; constants, not user-defined) |
-| Compare | Distance-aligned traces with **trace toggles** (Δ, speed, pedals, gear, RPM, clutch, steering, lat/long G, yaw). Corner table shows each lap’s absolute time through the corner plus Δ vs reference (+ = slower); expand a row for technique. Brake chart shades ABS from the sim channel. |
+| Compare | Distance-aligned SVG traces with one cursor (drag to zoom, double-click to reset) and **trace toggles** (Δ, speed, pedals, gear, RPM, clutch, steering, lat/long G, yaw). Corner table shows each lap’s absolute time through the corner plus Δ vs reference (+ = slower); click a row to select the corner. Brake chart shades ABS from the sim channel. |
 | Re-import | Session header re-analyzes the outing’s IBT still on disk (`reimport_session_cmd`) |
 | Fuel / tires | Fuel use, tire temps, and pressures (secondary section). Hidden unless the open workspace is one whole session |
 | Insights | Session insights strip (stdev, sector gap, fuel vs median). Hidden unless the open workspace is one whole session |
@@ -28,12 +40,12 @@ Phantom reset buckets and sticky duplicate lap times are cleaned in the analysis
 
 ### Corner detail and driver aids
 
-Clicking a corner row expands a detail panel:
+The right column shows the selected corner, starting with the biggest loss and a one-line reading of the cause:
 
 - **Technique** — for candidate and reference: ABS time, peak brake, trail-braking time, coasting time, and apex-to-full-throttle time (definitions in [ANALYSIS.md](ANALYSIS.md#corner-technique)).
 - **Brake-point consistency** — a scatter of every complete, non-pit lap in the reference's sub-session: brake point relative to the reference (metres) against time through the corner. Candidate and reference are highlighted, and the header shows the spread. It shows how brake point and corner time vary together across clean laps, not that a later brake caused the time. Laps that lost over 3 s (spins, offs) are hidden and counted. A selection that is not one whole session uses every complete off-pit lap in that selection, including laps from other sub-sessions on that track.
 
-The Compare brake chart shades where **ABS** was active (`BrakeABSactive`), in each lap's color. Hovering a shaded stretch names it in the tooltip. ABS needs a session imported under schema v6; re-import older sessions for assist data. Cars without ABS show zero.
+The brake trace shades where **ABS** was active (`BrakeABSactive`), in each lap's color. ABS needs a session imported under schema v6; re-import older sessions for assist data. Cars without ABS show zero.
 
 ## Live
 
@@ -45,16 +57,26 @@ The Compare brake chart shades where **ABS** was active (`BrakeABSactive`), in e
 | Audio coach | Rule engine priorities; every word is a human recording from the active voice pack (no TTS) |
 | Test Coach | One-shot lap callout (lap number, lap time, delta) with the active pack; names any missing clips |
 | Demo clock | Synthetic session clock / offline exercise |
+| Metrics | Large lap, delta, last, best, position and fuel tiles |
+
+## Overlays
+
+| Capability | Notes |
+|------------|-------|
+| Widgets | One on/off switch per widget for monitor and headset |
+| Monitor layout | Drag and resize widgets on a scaled screen (arrow keys move, Shift+arrow keys resize). **Apply layout** reopens running overlays |
+| VR placement | Anchor, depth, position, tilt, size and opacity per widget |
+| Recenter | Button, keyboard and wheel-button bindings |
 | Native VR HUD | OpenXR API layer + shared memory (default `vrMode: native`) |
 | Web HUD | HTTP server `:17342` for browser preview |
 | Monitor overlays | Always-on-top transparent windows per enabled widget |
 | Layer install / diagnostics | Registry stage, DLL presence, producer write age |
 
-Overlay layout settings configure a **shared widget catalog** (coach / standings / relative / radar / track map). Enable once; place twice (`desktop*` for monitor windows, `vr*` for the headset). The Live page shows an in-app coach preview; the same slot config drives monitor, native VR, and the web HUD.
+Overlay layout settings configure a **shared widget catalog** (coach / standings / relative / radar / track map). Enable once; place twice (`desktop*` for monitor windows, `vr*` for the headset). The Live page shows an in-app coach preview, and the Overlays page places each widget; the same slot config drives monitor, native VR, and the web HUD.
 
 ## Settings
 
-Persisted via `get_settings` / `save_settings_cmd` (full write) or `patch_settings_cmd` (merge top-level keys). The **Settings** page covers VR HUD mode, per-widget VR placement, recenter bindings (keyboard / wheel button), and the audio coach: voice pack (picker with Spotter / Engineer progress, clone, zip import / export, WAV-folder import, linked folders), volume, pause between calls, low-fuel threshold, chatter level, fuel-call margin, radio beep, and every callout category. The Live page keeps quick toggles for common audio categories, shows the active pack, and has monitor overlay and VR actions (including Recenter and coach VR size/opacity/height sliders).
+Persisted via `get_settings` / `save_settings_cmd` (full write) or `patch_settings_cmd` (merge top-level keys). The **Settings** page covers MCP, appearance, and the audio coach: voice pack (picker with Spotter / Engineer progress, clone, zip import / export, WAV-folder import, linked folders), volume, pause between calls, low-fuel threshold, chatter level, fuel-call margin, radio beep, and every callout category. The Live page keeps quick toggles for common audio categories, and shows the active pack.
 
 **MCP (Cursor)** — optional, **off by default**. When enabled, a read-only Streamable HTTP MCP server listens on `127.0.0.1` (default port `7847`, path `/mcp`) so Cursor can query local sessions/laps/compare/technique/consistency plus downsampled lap channel traces (`get_lap_traces`, default brake+throttle). Settings shows the connection URL while listening; nothing binds while the toggle is off. See [PRIVACY.md](PRIVACY.md).
 
@@ -71,4 +93,4 @@ Records and checks voice packs for the coach (see [VOICE_PACKS.md](VOICE_PACKS.m
 
 ## Track map
 
-Circuit outline derived from IBT GPS as a quiet ribbon. Pedals mode colors it from driver pedals; Lines mode draws both GPS paths with mild lateral exaggeration so on-track position reads, and Analyze selects Lines when both laps have GPS. A start/finish line crosses the track at lap distance 0. Also used in the monitor overlay slot, Live preview, and the VR/OpenKneeboard `trackmap` layout.
+Circuit outline derived from IBT GPS as a quiet ribbon. Time mode tints each corner by time lost or gained; Pedals mode colors it from driver pedals; Lines mode draws both GPS paths with mild lateral exaggeration so on-track position reads, and Analyze starts in Time mode when comparing two laps, otherwise Lines when the laps have GPS. A start/finish line crosses the track at lap distance 0. Also used in the monitor overlay slot, Live preview, and the VR/OpenKneeboard `trackmap` layout.
