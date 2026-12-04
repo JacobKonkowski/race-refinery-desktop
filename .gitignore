@@ -40,3 +40,6 @@ src-tauri/resources/audio/coach/piper/
 
 # Generated API docs (npm run docs:api)
 docs/.api-out/
+
+# Local planning notes for AI-assisted work (see CLAUDE.md)
+docs/plans/
