@@ -307,6 +307,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": "bad JSON"})
         if not isinstance(body, dict):
             return self.send_json(400, {"error": "expected a JSON object"})
+        # The handlers use these as dict and set keys: a list or object there would raise.
+        for name in ("pack", "key", "chain", "take"):
+            if name in body and not isinstance(body[name], str):
+                return self.send_json(400, {"error": f"{name} must be a string"})
+        if body.get("verdict") is not None and not isinstance(body["verdict"], str):
+            return self.send_json(400, {"error": "verdict must be a string or null"})
         routes = {"/api/verdict": app.set_verdict, "/api/use-take": app.use_take,
                   "/api/restore": app.restore}
         handler = routes.get(urlsplit(self.path).path)

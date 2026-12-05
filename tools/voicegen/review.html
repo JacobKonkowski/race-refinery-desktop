@@ -233,7 +233,11 @@ function markSelection(scroll) {
 
 // --- playback ---
 
+// Bumped by every stop, so a chain still loading when another play starts never schedules.
+let playToken = 0;
+
 function stopAll() {
+  playToken++;
   player.pause();
   for (const s of chainSources) { try { s.stop(); } catch (e) { /* already ended */ } }
   chainSources = [];
@@ -247,8 +251,10 @@ function playUrl(url) {
 
 async function playChain(pack, chain) {
   stopAll();
+  const token = playToken;
   ctx = ctx || new AudioContext();
   await ctx.resume();
+  if (token !== playToken) return;
   try {
     const buffers = await Promise.all(chain.items.map(async (i) => {
       if (!i.key) return i.pause / 1000;
@@ -256,6 +262,7 @@ async function playChain(pack, chain) {
       if (!r.ok) throw new Error(`${i.key}: ${r.status}`);
       return ctx.decodeAudioData(await r.arrayBuffer());
     }));
+    if (token !== playToken) return;   // a newer play or stop came in while loading
     let t = ctx.currentTime + 0.05;
     for (const b of buffers) {
       if (typeof b === "number") { t += b; continue; }
@@ -266,7 +273,7 @@ async function playChain(pack, chain) {
       chainSources.push(src);
       t += b.duration;
     }
-  } catch (e) { showMsg(`cannot play chain: ${e.message}`); }
+  } catch (e) { if (token === playToken) showMsg(`cannot play chain: ${e.message}`); }
 }
 
 function playSelected() {
