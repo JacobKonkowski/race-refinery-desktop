@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Voice pack review</title>
+<style>
+  :root { color-scheme: dark; --bg:#15171a; --panel:#1e2125; --line:#2e3238; --text:#e6e8eb;
+          --dim:#8b929b; --good:#4caf7a; --bad:#e05a5a; --sel:#f0b429; --accent:#5aa0e0; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.4 system-ui, sans-serif; }
+  header { position:sticky; top:0; z-index:2; background:var(--panel); border-bottom:1px solid var(--line);
+           padding:8px 12px; display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; }
+  h1 { font-size:15px; margin:0 8px 0 0; }
+  button, select { background:#2a2e34; color:var(--text); border:1px solid var(--line); border-radius:4px;
+                   padding:3px 8px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--dim); }
+  button.on { border-color:var(--accent); color:var(--accent); }
+  .keys { color:var(--dim); }
+  kbd { border:1px solid var(--line); border-radius:3px; padding:0 4px; font:11px monospace; }
+  #counts { padding:6px 12px; color:var(--dim); display:flex; flex-wrap:wrap; gap:4px 18px; }
+  #counts b { color:var(--text); font-weight:600; }
+  #msg { padding:0 12px; color:var(--bad); min-height:0; }
+  #note { padding:4px 12px; color:var(--dim); }
+  main { padding:0 12px 40px; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { border-bottom:1px solid var(--line); padding:3px 6px; text-align:left; vertical-align:top; }
+  thead th { position:sticky; top:var(--head, 46px); background:var(--bg); z-index:1; font-weight:600; }
+  tr.section td { color:var(--accent); font-weight:600; padding-top:10px; }
+  td.key { font-family:monospace; white-space:nowrap; }
+  td.prompt { color:var(--dim); min-width:150px; max-width:320px; }
+  td.cell { cursor:pointer; white-space:nowrap; min-width:110px; }
+  td.cell.missing { cursor:default; color:var(--dim); }
+  td.cell.sel { outline:2px solid var(--sel); outline-offset:-2px; }
+  td.cell.playing { background:#26303a; }
+  .v { display:inline-block; width:14px; font-weight:700; }
+  .v.good { color:var(--good); } .v.bad { color:var(--bad); } .v.none { color:var(--dim); }
+  .tag { font-size:11px; color:var(--dim); border:1px solid var(--line); border-radius:3px; padding:0 3px; margin-left:3px; }
+  .tag.swap { color:var(--sel); border-color:var(--sel); }
+  .notetext { display:block; font-size:11px; color:var(--dim); white-space:normal; max-width:200px; }
+  .tk { font-size:11px; padding:0 5px; margin-left:4px; }
+  tr.takes td { background:#1a1d21; font-size:12px; }
+  .take { display:flex; gap:4px; align-items:center; white-space:nowrap; margin:1px 0; }
+  .take .name { font-family:monospace; color:var(--dim); }
+  .take.current .name { color:var(--sel); }
+  .chosen { color:var(--dim); font-size:11px; margin-bottom:3px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Voice pack review</h1>
+  <span><button id="viewClips" class="on">Clips</button> <button id="viewChains">Chains</button></span>
+  <label id="sectionBox">Section <select id="section"><option value="">All</option></select></label>
+  <label>Show <select id="status">
+    <option value="all">All</option>
+    <option value="unreviewed">Not yet reviewed</option>
+    <option value="bad">Bad only</option>
+  </select></label>
+  <span class="keys"><kbd>←↑→↓</kbd> move and play · <kbd>Space</kbd> replay · <kbd>G</kbd> good ·
+    <kbd>B</kbd> bad · <kbd>N</kbd> note · <kbd>U</kbd> clear · <kbd>T</kbd> takes</span>
+</header>
+<div id="counts"></div>
+<div id="msg"></div>
+<div id="note"></div>
+<main><table><thead id="head"></thead><tbody id="body"></tbody></table></main>
+<script>
+"use strict";
+let S = null;                // state from /api/state
+const ui = { view: "clips", row: 0, col: 0, open: new Set(), section: "", status: "all" };
+let rows = [];               // visible row ids (keys or chain ids) in the current view
+const player = new Audio();
+let ctx = null, chainSources = [];
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const enc = encodeURIComponent;
+const packs = () => S.packs;
+const prompts = () => Object.fromEntries(S.phrases.map((p) => [p.key, p.prompt]));
+const rev = (packId) => S.review[packId] || {};
+const recordOf = (packId, id) => (rev(packId)[ui.view === "clips" ? "verdicts" : "chains"] || {})[id] || null;
+const swapOf = (packId, key) => (rev(packId).swaps || {})[key] || null;
+const hasClip = (pack, key) => pack.keys.includes(key);
+const chainById = (id) => S.chains.find((c) => c.id === id);
+const chainMissing = (pack, chain) => chain.items.filter((i) => i.key && !hasClip(pack, i.key)).map((i) => i.key);
+const cellExists = (pack, id) => ui.view === "clips" ? hasClip(pack, id) : chainMissing(pack, chainById(id)).length === 0;
+
+function showMsg(text) { $("msg").textContent = text || ""; }
+
+async function load() {
+  const r = await fetch("/api/state");
+  S = await r.json();
+  const sel = $("section");
+  if (sel.options.length === 1) {
+    for (const s of [...new Set(S.phrases.map((p) => p.section))]) sel.add(new Option(s, s));
+  }
+  render();
+}
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { showMsg(`${path}: ${data.error || r.status}`); }
+  else showMsg("");
+  await load();
+  return r.ok;
+}
+
+// --- rows and filters ---
+
+function rowMatches(id) {
+  if (ui.status === "all") return true;
+  const verdicts = packs().filter((p) => cellExists(p, id)).map((p) => ({ p, rec: recordOf(p.id, id) }));
+  if (ui.status === "bad") return verdicts.some((v) => v.rec && v.rec.verdict === "bad");
+  // Not yet reviewed: a generated pack has no verdict here. Bundled verdicts are optional.
+  return verdicts.some((v) => !v.p.readonly && !(v.rec && v.rec.verdict));
+}
+
+function visibleRows() {
+  if (ui.view === "chains") return S.chains.map((c) => c.id).filter(rowMatches);
+  return S.phrases.filter((p) => !ui.section || p.section === ui.section).map((p) => p.key).filter(rowMatches);
+}
+
+// --- rendering ---
+
+function verdictMark(rec) {
+  const v = rec && rec.verdict;
+  return `<span class="v ${v || "none"}">${v === "good" ? "✓" : v === "bad" ? "✗" : "·"}</span>`;
+}
+
+function clipCell(pack, key, r, c) {
+  if (!hasClip(pack, key)) return `<td class="cell missing">missing</td>`;
+  const rec = recordOf(pack.id, key);
+  const ch = pack.chosen[key];
+  let tags = "";
+  const swap = swapOf(pack.id, key);
+  if (swap) tags += `<span class="tag swap" title="${esc(swap)}">swapped</span>`;
+  else if (ch) {
+    if (ch.prompt === "stop") tags += `<span class="tag" title="chosen with a full stop: ${esc(ch.text)}">stop</span>`;
+    if (ch.speed !== 1) tags += `<span class="tag" title="spoken at ×${ch.speed}">×${ch.speed}</span>`;
+  }
+  const note = rec && rec.note ? `<span class="notetext">${esc(rec.note)}</span>` : "";
+  return `<td class="cell" data-r="${r}" data-c="${c}">${verdictMark(rec)}${tags}${note}</td>`;
+}
+
+function chainCell(pack, chain, r, c) {
+  const missing = chainMissing(pack, chain);
+  if (missing.length) return `<td class="cell missing">missing ${esc(missing.join(", "))}</td>`;
+  const rec = recordOf(pack.id, chain.id);
+  const note = rec && rec.note ? `<span class="notetext">${esc(rec.note)}</span>` : "";
+  return `<td class="cell" data-r="${r}" data-c="${c}">${verdictMark(rec)} ▶${note}</td>`;
+}
+
+function takesRow(key) {
+  const cells = packs().map((pack) => {
+    const takes = pack.takes[key] || [];
+    if (pack.readonly || !hasClip(pack, key)) return "<td></td>";
+    const swap = swapOf(pack.id, key);
+    const ch = pack.chosen[key];
+    let html = ch ? `<div class="chosen">generated pick: ${esc(ch.prompt)} seed ${ch.seed} ×${ch.speed}</div>` : "";
+    if (swap) html += `<div class="take"><button data-restore="${esc(pack.id)}|${esc(key)}">Restore</button><span class="name">now using ${esc(swap)}</span></div>`;
+    for (const t of takes) {
+      const cur = swap === t.file;
+      html += `<div class="take${cur ? " current" : ""}"><button data-play="${esc(pack.id)}|${esc(t.file)}">▶</button>` +
+        `<span class="name">${t.n} ${t.prompt} s${t.seed} ×${t.speed}</span>` +
+        (cur ? "" : `<button data-use="${esc(pack.id)}|${esc(key)}|${esc(t.file)}">Use this take</button>`) + `</div>`;
+    }
+    if (!takes.length) html += `<span class="name">no spare takes</span>`;
+    return `<td>${html}</td>`;
+  }).join("");
+  return `<tr class="takes"><td></td><td></td>${cells}</tr>`;
+}
+
+function render() {
+  rows = visibleRows();
+  ui.row = Math.min(ui.row, Math.max(0, rows.length - 1));
+  ui.col = Math.min(ui.col, packs().length - 1);
+  $("sectionBox").style.display = ui.view === "clips" ? "" : "none";
+  $("viewClips").classList.toggle("on", ui.view === "clips");
+  $("viewChains").classList.toggle("on", ui.view === "chains");
+  $("note").textContent = ui.view === "chains"
+    ? "Chains play the clips back to back with no gap added, and with the coach's pauses where it adds one. The coach's own timing may differ: Voice Studio is the final check."
+    : "Click a cell to play it. Tags: stop = chosen with a full stop added, ×1.1 = spoken faster, swapped = a spare take is in use.";
+
+  $("head").innerHTML = `<tr><th>${ui.view === "clips" ? "Key" : "Chain"}</th><th>${ui.view === "clips" ? "Prompt" : "Words"}</th>` +
+    packs().map((p) => `<th title="${esc(p.id)}">${esc(p.name)}</th>`).join("") + `</tr>`;
+
+  const P = prompts();
+  let html = "", lastSection = null;
+  rows.forEach((id, r) => {
+    if (ui.view === "clips") {
+      const ph = S.phrases.find((p) => p.key === id);
+      if (ph.section !== lastSection) {
+        lastSection = ph.section;
+        html += `<tr class="section"><td colspan="${2 + packs().length}">${esc(ph.section)}</td></tr>`;
+      }
+      const anyTakes = packs().some((p) => (p.takes[id] || []).length || swapOf(p.id, id));
+      const btn = anyTakes ? `<button class="tk${ui.open.has(id) ? " on" : ""}" data-toggle="${esc(id)}">takes</button>` : "";
+      html += `<tr><td class="key">${esc(id)}${btn}</td><td class="prompt">${esc(ph.prompt)}</td>` +
+        packs().map((p, c) => clipCell(p, id, r, c)).join("") + `</tr>`;
+      if (ui.open.has(id)) html += takesRow(id);
+    } else {
+      const ch = chainById(id);
+      const words = ch.items.map((i) => i.key ? (P[i.key] || i.key) : "·").join(" ");
+      html += `<tr><td class="key">${esc(ch.label)}</td><td class="prompt">${esc(words)}</td>` +
+        packs().map((p, c) => chainCell(p, ch, r, c)).join("") + `</tr>`;
+    }
+  });
+  $("body").innerHTML = html || `<tr><td colspan="${2 + packs().length}">Nothing to show.</td></tr>`;
+  renderCounts();
+  markSelection(false);
+}
+
+function renderCounts() {
+  const ids = ui.view === "clips" ? S.phrases.map((p) => p.key) : S.chains.map((c) => c.id);
+  $("counts").innerHTML = packs().map((p) => {
+    let good = 0, bad = 0, open = 0;
+    for (const id of ids) {
+      if (!cellExists(p, id)) continue;
+      const v = (recordOf(p.id, id) || {}).verdict;
+      if (v === "good") good++; else if (v === "bad") bad++; else open++;
+    }
+    return `<span><b>${esc(p.name)}</b>: ${good} good, ${bad} bad, ${open} unreviewed</span>`;
+  }).join("");
+}
+
+function markSelection(scroll) {
+  document.querySelectorAll("td.cell.sel").forEach((e) => e.classList.remove("sel"));
+  const td = document.querySelector(`td.cell[data-r="${ui.row}"][data-c="${ui.col}"]`);
+  if (td) {
+    td.classList.add("sel");
+    if (scroll) td.scrollIntoView({ block: "nearest" });
+  }
+}
+
+// --- playback ---
+
+function stopAll() {
+  player.pause();
+  for (const s of chainSources) { try { s.stop(); } catch (e) { /* already ended */ } }
+  chainSources = [];
+}
+
+function playUrl(url) {
+  stopAll();
+  player.src = url;
+  player.play().catch((e) => showMsg(`cannot play: ${e.message}`));
+}
+
+async function playChain(pack, chain) {
+  stopAll();
+  ctx = ctx || new AudioContext();
+  await ctx.resume();
+  try {
+    const buffers = await Promise.all(chain.items.map(async (i) => {
+      if (!i.key) return i.pause / 1000;
+      const r = await fetch(`/audio/${enc(pack.id)}/${enc(i.key)}.wav`);
+      if (!r.ok) throw new Error(`${i.key}: ${r.status}`);
+      return ctx.decodeAudioData(await r.arrayBuffer());
+    }));
+    let t = ctx.currentTime + 0.05;
+    for (const b of buffers) {
+      if (typeof b === "number") { t += b; continue; }
+      const src = ctx.createBufferSource();
+      src.buffer = b;
+      src.connect(ctx.destination);
+      src.start(t);           // starts exactly when the previous clip ends
+      chainSources.push(src);
+      t += b.duration;
+    }
+  } catch (e) { showMsg(`cannot play chain: ${e.message}`); }
+}
+
+function playSelected() {
+  const pack = packs()[ui.col], id = rows[ui.row];
+  if (!pack || id === undefined || !cellExists(pack, id)) return;
+  if (ui.view === "clips") playUrl(`/audio/${enc(pack.id)}/${enc(id)}.wav`);
+  else playChain(pack, chainById(id));
+}
+
+// --- verdicts ---
+
+function setVerdict(verdict, note) {
+  const pack = packs()[ui.col], id = rows[ui.row];
+  if (!pack || id === undefined || !cellExists(pack, id)) return;
+  const body = { pack: pack.id, verdict };
+  body[ui.view === "clips" ? "key" : "chain"] = id;
+  if (note !== undefined) body.note = note;
+  post("/api/verdict", body);
+}
+
+function editNote() {
+  const pack = packs()[ui.col], id = rows[ui.row];
+  if (!pack || id === undefined || !cellExists(pack, id)) return;
+  const rec = recordOf(pack.id, id) || {};
+  const note = prompt(`Note for ${id} in ${pack.name}`, rec.note || "");
+  if (note !== null) setVerdict(rec.verdict || null, note.trim());
+}
+
+// --- events ---
+
+$("body").addEventListener("click", (ev) => {
+  const t = ev.target.closest("[data-toggle],[data-play],[data-use],[data-restore],td.cell[data-r]");
+  if (!t) return;
+  if (t.dataset.toggle) {
+    ui.open.has(t.dataset.toggle) ? ui.open.delete(t.dataset.toggle) : ui.open.add(t.dataset.toggle);
+    render();
+  } else if (t.dataset.play) {
+    const [pack, file] = t.dataset.play.split("|");
+    playUrl(`/audio/${enc(pack)}/takes/${enc(file)}`);
+  } else if (t.dataset.use) {
+    const [pack, key, take] = t.dataset.use.split("|");
+    post("/api/use-take", { pack, key, take });
+  } else if (t.dataset.restore) {
+    const [pack, key] = t.dataset.restore.split("|");
+    post("/api/restore", { pack, key });
+  } else {
+    ui.row = +t.dataset.r; ui.col = +t.dataset.c;
+    markSelection(false);
+    playSelected();
+  }
+});
+
+document.addEventListener("keydown", (ev) => {
+  if (!S || ev.ctrlKey || ev.metaKey || ev.altKey || ev.target.tagName === "SELECT") return;
+  const k = ev.key;
+  const moves = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+  if (moves[k]) {
+    ev.preventDefault();
+    ui.row = Math.max(0, Math.min(rows.length - 1, ui.row + moves[k][0]));
+    ui.col = Math.max(0, Math.min(packs().length - 1, ui.col + moves[k][1]));
+    markSelection(true);
+    playSelected();
+  } else if (k === " ") { ev.preventDefault(); playSelected(); }
+  else if (k === "g" || k === "G") setVerdict("good");
+  else if (k === "b" || k === "B") setVerdict("bad");
+  else if (k === "u" || k === "U") setVerdict(null);
+  else if (k === "n" || k === "N") { ev.preventDefault(); editNote(); }
+  else if ((k === "t" || k === "T") && ui.view === "clips") {
+    const id = rows[ui.row];
+    if (id !== undefined) { ui.open.has(id) ? ui.open.delete(id) : ui.open.add(id); render(); }
+  }
+});
+
+function setView(v) { ui.view = v; ui.row = 0; render(); }
+$("viewClips").onclick = () => setView("clips");
+$("viewChains").onclick = () => setView("chains");
+$("section").onchange = (e) => { ui.section = e.target.value; ui.row = 0; render(); e.target.blur(); };
+$("status").onchange = (e) => { ui.status = e.target.value; ui.row = 0; render(); e.target.blur(); };
+new ResizeObserver(() => document.documentElement.style.setProperty("--head", document.querySelector("header").offsetHeight + "px"))
+  .observe(document.querySelector("header"));
+
+load().catch((e) => showMsg(`cannot load state: ${e.message}`));
+</script>
+</body>
+</html>

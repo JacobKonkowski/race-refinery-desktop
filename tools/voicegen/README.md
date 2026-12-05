@@ -59,16 +59,53 @@ proto-kokoro-am-michael/
 became each `{key}.wav`: the prompt text, `plain` or `stop` (full stop added), the seed and
 the speed.
 
-To swap in another take, copy it over `{key}.wav` in the pack folder. A new run deletes the
-pack folder, so any take swapped in by hand is lost.
+To swap in another take, use the review page below (or copy it over `{key}.wav` by hand). A
+new run deletes the pack folder. If `out/review.json` holds verdicts, chain verdicts or swaps
+for that pack, the run lists them and stops before deleting anything; `--force` deletes the
+pack anyway and removes its entry from `review.json`. A take copied over by hand, outside the
+page, is not recorded there and is lost.
 
 ## Listen
+
+### Review page
+
+```powershell
+uv run review.py
+```
+
+This opens a local page (on `127.0.0.1:8765`; `--port` picks another, `--no-open` skips the
+browser) with every pack under `out/` side by side, and the bundled pack first as
+"Bundled (recorded)". It needs only the Python standard library.
+
+- **Clips**: one row per key, grouped by section, one column per pack. Click a cell to play it.
+  A cell shows its verdict and tags: `stop` (the take chosen had a full stop added), `×1.1`
+  (spoken faster after a retry), `swapped` (a spare take is in use). Filter by section, or
+  show only rows not yet reviewed or only rows with a bad clip. The line above the grid counts
+  good, bad and unreviewed per pack.
+- **Takes**: `takes` on a row (or `T`) lists each pack's spare takes. **Use this take** copies
+  the take over `{key}.wav`, keeping the first original as `takes/{key}.original.wav`;
+  **Restore** puts the original back. Swapping or restoring clears that clip's verdict, since
+  it was for the old audio. Spare takes are never deleted or renamed. The bundled pack is
+  read-only.
+- **Chains**: the Voice Studio presets and three number tests (a lap time with "oh", a gap
+  under a second, a count to ten), played back to back with no gap added. The coach's own
+  timing may differ, so Voice Studio stays the final check.
+
+Keys: arrow keys move and play, `Space` replays, `G` good, `B` bad, `N` note, `U` clears the
+verdict, `T` opens the takes.
+
+Verdicts, notes and swaps are saved to `out/review.json` on every change (not committed, like
+the rest of `out/`). Verdicts on bundled clips are allowed and kept there too.
+
+### In the app
+
+For a voice worth keeping, check it where the coach plays it:
 
 1. In the app: **Settings → Audio coach → Use folder…**, and pick a folder under
    `tools/voicegen/out/`.
 2. Open **Voice Studio → Preview** and play the presets (lap time, sector, gap, position,
    fuel, the two-digit numbers) and the **Spotter playlist**.
-3. Repeat for each pack, and for the bundled pack to compare.
+3. Repeat for the bundled pack to compare.
 
 ## License and credit
 
