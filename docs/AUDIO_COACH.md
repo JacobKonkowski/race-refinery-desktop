@@ -1,8 +1,8 @@
 # Audio coach
 
-The live audio coach speaks race-engineer callouts while you drive. **Runtime policy:** every word is a human recording from the active **voice pack**. There is no text-to-speech anywhere: fixed lines (flags, traffic, fuel calls) are one clip each, and numbers (lap and sector times, gaps, deltas, positions, fuel, incident counts) are composed from recorded number and glue clips. A callout whose clips the pack has not recorded yet is skipped, never synthesized.
+The live audio coach speaks race-engineer callouts while you drive. **Runtime policy:** every word is a clip from the active **voice pack**, made ahead of time (recorded, or generated for the built-in packs). Nothing is synthesized at run time: fixed lines (flags, traffic, fuel calls) are one clip each, and numbers (lap and sector times, gaps, deltas, positions, fuel, incident counts) are composed from number and glue clips. A callout whose clips the pack lacks is skipped, never synthesized.
 
-Packs are recorded in the app's **Voice Studio** and shared as a zip or a folder. See [VOICE_PACKS.md](VOICE_PACKS.md) for the pack format, recording workflow, and sharing.
+The app ships two built-in packs, Heart (`default`) and Puck (`puck`). Your own packs are recorded in the app's **Voice Studio** and shared as a zip or a folder. See [VOICE_PACKS.md](VOICE_PACKS.md) for the pack format, recording workflow, and sharing.
 
 ---
 
@@ -36,11 +36,11 @@ flowchart LR
 
 ### Which pack plays
 
-`audioCoachPackId` selects the pack: `default` (the bundled pack), a user pack id (a folder under `%LOCALAPPDATA%\race-refinery\voice-packs\`), or an absolute path to a linked folder pack. An unknown or unreadable reference falls back to the bundled pack with a warning in the log. The coach re-resolves the pack and volume before every callout, so switching packs in Settings or recording new clips takes effect on the next line without restarting the coach.
+`audioCoachPackId` selects the pack: `default` or `puck` (the built-in packs), a user pack id (a folder under `%LOCALAPPDATA%\race-refinery\voice-packs\`), or an absolute path to a linked folder pack. An unknown or unreadable reference falls back to `default` with a warning in the log. The coach re-resolves the pack and volume before every callout, so switching packs in Settings or recording new clips takes effect on the next line without restarting the coach.
 
 Playback raises each rendered phrase so its voiced frames sit near −12 dBFS, and a lookahead limiter holds peaks at about −1 dBFS. Recording-time normalize still stores takes near −18 dBFS; the limiter does not rewrite them. The volume slider scales that playback level from silence to full. Voice Studio preview uses the same render path, so a test line matches the coach.
 
-The bundled pack ships in `src-tauri/resources/audio/coach/default/` (bundled via `bundle.resources` in `tauri.conf.json`). At startup the host passes the resolved folder (Tauri resource dir in a packaged build, the `src-tauri` tree under `tauri dev`) to `AudioCoachService::set_clips_dir`. It is read-only in the app and holds the maintainer's recorded voice, with a clip for every registry phrase.
+The built-in packs ship in `src-tauri/resources/audio/coach/default/` and `coach/puck/` (bundled via `bundle.resources` in `tauri.conf.json`; the list is `BUILT_IN_PACKS` in `pack.rs`). At startup the host passes the resolved `default` folder (Tauri resource dir in a packaged build, the `src-tauri` tree under `tauri dev`) to `AudioCoachService::set_clips_dir`; `puck` is found beside it. Both are read-only in the app, generated ahead of time with Kokoro-82M via `tools/voicegen`, and hold a clip for every registry phrase.
 
 ### Playback
 
@@ -135,7 +135,7 @@ Session reset clears coach state when track or session type changes.
 2. Implement detection in `engine/rules/<topic>.rs` and register it in the rule set.
 3. Return `(SpeechPriority, SpeechPlan)`; use `SpeechPlan::sequence` for clip + numbers, building numbers with the `phrasing.rs` helpers (`push_uint`, `push_lap_time`, `push_delta`, `push_liters`, …). The `every_emitted_clip_has_a_phrase` test fails if a rule emits a key the registry lacks.
 4. Wire a settings toggle in `AppSettings` + `features/live/LivePage.tsx` if needed.
-5. Record the new clip in Voice Studio (it shows up as missing in every pack) and add it to the bundled pack, which `bundled_pack_records_every_phrase` requires to be complete. Document the callout here and in [COMPARISON.md](COMPARISON.md) if SDK-driven.
+5. Add a clip for the new key to **each** built-in pack (generated with `tools/voicegen`, reviewed, then copied with `export.py`); `every_built_in_pack_records_every_phrase` requires them to be complete. User packs show the key as missing in Voice Studio until it is recorded. Document the callout here and in [COMPARISON.md](COMPARISON.md) if SDK-driven.
 
 ---
 

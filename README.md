@@ -65,7 +65,7 @@ The UI is a feature shell with **Home**, **Analyze**, **Lap Library**, **Live**,
 
 - Real-time telemetry via `pitwall::Pitwall::connect()`
 - Live leaderboard, session deltas, coach message preview
-- **Audio coach** — every callout is a human recording from a voice pack (no TTS); lap times and gaps are composed from recorded number clips. See [docs/AUDIO_COACH.md](docs/AUDIO_COACH.md)
+- **Audio coach** — every callout is a clip from a voice pack, made ahead of time (nothing is synthesized while you drive); lap times and gaps are composed from number clips. Two generated voices are built in, and you can record your own. See [docs/AUDIO_COACH.md](docs/AUDIO_COACH.md)
 - **In-headset HUD** — Race Refinery OpenXR API layer; web preview at `http://127.0.0.1:17342/vr`. See [docs/NATIVE_VR.md](docs/NATIVE_VR.md)
 - Demo clock for offline UI / SHM test pattern without a sim session
 
@@ -93,7 +93,7 @@ Live gaps, pack state, and session best/optimal deltas while connected. See [doc
 
 - SQLite under `%LOCALAPPDATA%\race-refinery\` (schema **v2** — see [docs/DATA_MODEL.md](docs/DATA_MODEL.md))
 - Settings JSON beside the DB (audio + VR + overlay layout for VR slots)
-- Coach voice packs: bundled pack in `src-tauri/resources/audio/coach/default/`, your packs under `%LOCALAPPDATA%\race-refinery\voice-packs\`
+- Coach voice packs: built-in packs in `src-tauri/resources/audio/coach/default/` and `coach/puck/`, your packs under `%LOCALAPPDATA%\race-refinery\voice-packs\`
 
 ## Documentation
 

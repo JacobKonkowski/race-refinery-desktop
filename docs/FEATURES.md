@@ -54,7 +54,7 @@ The brake trace shades where **ABS** was active (`BrakeABSactive`), in each lap'
 | Live monitor | Shared-memory telemetry snapshot + status |
 | Leaderboard | Positions, best/last, gaps |
 | Coach preview | Last coach message + widget preview |
-| Audio coach | Rule engine priorities; every word is a human recording from the active voice pack (no TTS) |
+| Audio coach | Rule engine priorities; every word is a clip from the active voice pack, made ahead of time (no speech synthesis at run time); two built-in generated voices |
 | Test Coach | One-shot lap callout (lap number, lap time, delta) with the active pack; names any missing clips |
 | Demo clock | Synthetic session clock / offline exercise |
 | Metrics | Large lap, delta, last, best, position and fuel tiles |
@@ -89,7 +89,7 @@ Records and checks voice packs for the coach (see [VOICE_PACKS.md](VOICE_PACKS.m
 | Record | Phrase checklist (missing / Spotter / Engineer filters), teleprompter, hold Space to record, auto-advance, mic picker and level meter |
 | Take clean-up | Resample, high-pass, trim, noise gate, loudness normalize; clipping / quiet / length warnings; one-level undo per phrase |
 | Preview | Preset callouts, a composer for any lap time / gap / fuel / incident value, and a Spotter playlist with pause / skip |
-| Packs | New, clone, use for coach; the bundled pack is read-only |
+| Packs | New, clone, use for coach; the built-in packs are read-only |
 
 ## Track map
 

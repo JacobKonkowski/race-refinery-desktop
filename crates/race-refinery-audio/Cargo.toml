@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Audio coach: human-recorded voice packs, clip stitching, and the Voice Studio recorder"
+description = "Audio coach: voice packs, clip stitching, and the Voice Studio recorder"
 
 [dependencies]
 race-refinery-live = { path = "../race-refinery-live" }

@@ -8,7 +8,7 @@ Race Refinery is a **Windows** desktop app for iRacing:
 
 - **Analyze** — import IBT files, review laps, compare traces
 - **Live** — shared-memory telemetry, voice coach, dual-surface widgets
-- **Voice Studio** — record the coach's voice packs (human recordings only, no TTS)
+- **Voice Studio** — record your own coach voice packs (the built-in voices are generated ahead of time; nothing is synthesized at run time)
 
 Surfaces for live widgets: **monitor** (always-on-top windows) and **VR** (OpenXR API layer). One widget catalog; enable once, place twice.
 

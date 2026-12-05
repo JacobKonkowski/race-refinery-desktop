@@ -1,6 +1,6 @@
 # Voice packs
 
-A voice pack is the set of human recordings the [audio coach](AUDIO_COACH.md) speaks with. Race Refinery has no text-to-speech: every flag call, spotter line, and lap time is a clip someone recorded. You record packs in the app's **Voice Studio** and share them as a zip or a folder.
+A voice pack is the set of clips the [audio coach](AUDIO_COACH.md) speaks with. Race Refinery synthesizes no speech at run time: every flag call, spotter line, and lap time is a clip made ahead of time. The app ships two built-in packs, generated ahead of time; you record your own packs in the app's **Voice Studio** and share them as a zip or a folder.
 
 ---
 
@@ -21,7 +21,7 @@ A pack with only the Spotter tier is fully usable: callouts that need Engineer c
 
 Open **Voice Studio** from the sidebar, or with **Open Voice Studio** in Settings.
 
-1. **Pick or create a pack.** The bundled pack is read-only; use **New pack** for an empty one or **Clone** to start from an existing pack.
+1. **Pick or create a pack.** The built-in packs are read-only; use **New pack** for an empty one or **Clone** to start from an existing pack.
 2. **Choose the microphone** and use **Check level** to watch the meter while you speak. Aim for the meter to peak well below the end of the bar; it turns red when the input clips.
 3. **Record.** The teleprompter shows the prompt for the selected phrase. Hold **Space** (or hold the record button), say the line, and release. The **Missing** filter lists only what the pack still needs; with **Auto-advance** on, a clean take moves to the next phrase.
 4. **Review.** **P** plays the clip, **Undo** restores the previous take (one level per phrase), **Delete** removes the clip, and the arrow keys move through the list.
@@ -55,7 +55,7 @@ In **Settings → Audio coach**, the **Voice pack** picker selects the pack the 
 | **Export zip** | Writes the selected pack as a zip to share |
 | **Delete pack / Unlink folder** | Deletes a user pack and its recordings, or forgets a linked folder (its files are left alone) |
 
-If the selected pack disappears (folder moved, pack deleted), the coach falls back to the bundled pack and logs a warning.
+If the selected pack disappears (folder moved, pack deleted), the coach falls back to the default built-in pack and logs a warning.
 
 ---
 
@@ -83,17 +83,19 @@ my-voice/
 
 | Kind | Location | Editable |
 |------|----------|----------|
-| Bundled | `src-tauri/resources/audio/coach/default/` (installed with the app) | No |
+| Bundled | `src-tauri/resources/audio/coach/<id>/` (installed with the app): `default` (Heart) and `puck` (Puck) | No |
 | User | `%LOCALAPPDATA%\race-refinery\voice-packs\<id>\` | Yes |
 | Folder | Any folder you link; stored as an absolute path in `audioCoachPackFolders` | Yes |
 
-The bundled pack is the maintainer's recorded voice and covers every phrase in the registry (a unit test fails if a key is missing from it).
+The two built-in packs are generated ahead of time with Kokoro-82M (Apache-2.0, credited in `NOTICE`) and reviewed clip by clip. `default` (Heart) is the pack new installs use and the one the coach falls back to; `puck` (Puck) sits beside it and can be picked like any other pack. Both are read-only and cover every phrase in the registry (unit tests fail if a key is missing, a clip is not 22,050 Hz mono 16-bit, or a folder holds anything but clips, `manifest.json` and `meta.json`). The ids `default` and `puck` are reserved: a user pack folder with either name is ignored. If the `puck` folder is missing, picking it falls back to `default`.
 
-The bundled folder and a user pack such as "New default" are **separate copies**. Re-recording in Voice Studio only changes the user pack. To refresh the default that ships with the app:
+To change a built-in pack, use the export script in `tools/voicegen` (see its README):
 
-1. Record in a user pack (Voice Studio can write there).
-2. Copy that pack's `{key}.wav` files and `manifest.json` into `src-tauri/resources/audio/coach/default/`. Leave out `.undo/` (take backups). Keep the bundled `meta.json` so the name and license stay "Race Refinery default".
-3. Commit the changed files. Until they are committed and built, only this checkout hears the new takes.
+1. Generate and review the pack with `generate.py` and `review.py`. Every clip and every review chain must be marked good.
+2. Run `uv run export.py default`, `uv run export.py puck` or `uv run export.py --all`. It copies the reviewed `{key}.wav` files byte for byte and writes `manifest.json` and `meta.json`; it refuses (and writes nothing) if a verdict is missing or bad, a clip has the wrong format, or the target folder holds an unknown file.
+3. Commit the changed files. Until they are committed and built, only this checkout hears the new clips.
+
+Re-recording in Voice Studio never changes a built-in pack: clone it into a user pack first.
 
 ---
 

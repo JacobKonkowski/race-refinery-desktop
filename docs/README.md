@@ -1,6 +1,6 @@
 # Race Refinery documentation hub
 
-Race Refinery helps you get faster in iRacing: **Home** for a debrief of your last session, **Lap Library** to browse sessions, **Analyze** compare after a session, **Live** coach + HUD while you drive, and **Voice Studio** to record the coach's voice packs.
+Race Refinery helps you get faster in iRacing: **Home** for a debrief of your last session, **Lap Library** to browse sessions, **Analyze** compare after a session, **Live** coach + HUD while you drive, and **Voice Studio** to record your own coach voice packs (two generated voices are built in).
 
 ## Guides
 

@@ -1,4 +1,4 @@
-//! Audio coach: human-recorded voice packs stitched into callouts.
+//! Audio coach: voice packs of clips made ahead of time, stitched into callouts.
 //!
 //! - [`phrases`] — registry of every clip key, its prompt, and its Spotter / Engineer tier
 //! - [`pack`] — pack folders (`meta.json`, `manifest.json`, `{key}.wav`) and the active-pack resolver
