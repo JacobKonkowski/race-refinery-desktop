@@ -183,9 +183,7 @@ impl AudioCoachService {
         if settings.audio_radio_effects_enabled {
             units.push(SpeechUnit::Clip(phrases::RADIO_BEEP_KEY.into()));
         }
-        units.push(SpeechUnit::Clip("lap".into()));
-        phrasing::push_lap_time_callout(&mut units, 12, 89_452.0);
-        phrasing::push_delta(&mut units, -300.0);
+        preview::push_example_lap(&mut units);
         let plan = SpeechPlan::sequence(units);
         let player = AudioPlayer::new(self.active_pack(&settings), settings.audio_coach_volume)?;
         let missing = play(&player, self, &plan)?;
