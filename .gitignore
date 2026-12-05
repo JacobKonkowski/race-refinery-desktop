@@ -48,3 +48,4 @@ docs/plans/
 tools/voicegen/.venv/
 tools/voicegen/.cache/
 tools/voicegen/out/
+tools/voicegen/__pycache__/

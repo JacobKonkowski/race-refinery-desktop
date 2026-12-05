@@ -65,14 +65,14 @@ A plan's clips are rendered into runs: consecutive clips and pauses are stitched
 | 21–99 | Tens + ones (`29` → `n20` `n9`, `75` → `n70` `n5`) |
 | 100+ | Digit by digit (`105` → `n1` `n0` `n5`) |
 | Lap / sector time | Tenths in radio cadence: `1:29.452` → "one minute twenty-nine point five"; seconds under ten use `oh` (`1:05.3` → "one oh five point three"); under a minute there is no minute word |
-| Delta | Tenths under a second (`1 tenth`, never `0 tenths`), else seconds to a tenth, then `faster` / `slower` |
+| Delta | The number (tenths under a second, `1 tenth`, never `0 tenths`; else seconds to a tenth), then one clip naming what it is against. `faster` / `slower` is left out when that clip already says it: "3 tenths off best pace" (`pace_off_pb_intro`), "2 tenths off best sector" (`off_best_sector`), "1 tenth slower versus previous lap" (`versus_previous_lap`). Under 50 ms off a best is "Matching your best"; beating it is "New personal best" / "New best sector" |
 | Gap | Seconds to a tenth, no trailing `.0` (`3 seconds`, `2 point 4 seconds`) |
 | Position | `position` + number ("position twenty-four", shown as `P24`); after `position_up` / `position_down` just the number |
-| Fuel | `fuel` + liters ("fuel twelve liters"), then `about` N `laps` `of_fuel` when the range is known |
+| Fuel | At lap end: `fuel` + liters, then `about` N `laps` when the range is known ("fuel twelve liters, about six laps"), or `fuel_pit_this_lap` at 1.5 laps or less. The low-fuel call keeps `of_fuel` ("fuel low. twelve liters, about six laps of fuel") |
 | Fuel short | `about` N `laps` `short` |
 | Incidents | `incident_intro` + count, plus `limit` + limit once within two of it |
 
-A 180 ms pause separates a lap or sector number from its time, so "lap 20, 1 minute" is not heard as "lap twenty-one minute". `SpeechPlan::display_text` reads number clips back as digits for the UI (`[lap] 12, 1 minute 29.5`).
+A 180 ms pause separates a lap or sector number from its time, so "lap 20, 1 minute" is not heard as "lap twenty-one minute". `SpeechPlan::display_text` reads number clips back as digits for the UI (`[lap] 12, 1 minute 29.5, 3 tenths off best pace.`).
 
 ---
 
@@ -105,8 +105,8 @@ Per-category toggles in settings: pack, flags, incidents, fuel/race, gaps, pace,
 | Flags | `SessionFlags` edges | `flag_*` |
 | Incidents | `PlayerCarMyIncidentCount` increase | `incident_intro` + count (+ `limit` + limit) |
 | Pack | `CarLeftRight` / `pack_state` | `pack_*` |
-| Sector complete | Sector boundary cross | `sector` + number + time + deltas |
-| Lap complete | Lap increment | `lap` + number + time + PB/delta/position/fuel |
+| Sector complete | Sector boundary cross | `sector` + number + time, then one comparison with that sector's best (`pb_sector`, `pace_matching_best`, or delta + `off_best_sector`; nothing the first time through), then `pace_on_pb` when the running lap is more than 80 ms up and the sector was not slower |
+| Lap complete | Lap increment | `lap` + number + time, then `pb_new` or delta + `pace_off_pb_intro` (nothing on the first timed lap); then, when the lap before was valid, not the best, and more than 80 ms apart, delta + `versus_previous_lap` from the two lap times; then position, gaps, fuel |
 | Gaps | Lap end or threshold cross | `gap_ahead` / `gap_behind` + seconds, or `gaining_*` / `losing_*` |
 | Race fuel | `SessionLapsRemain` vs fuel estimate | `fuel_*` + liters / laps |
 | Race clock | Time/lap milestones | `race_*` |
@@ -122,7 +122,7 @@ Full phrase list with prompts: [`crates/race-refinery-audio/src/phrases.txt`](..
 `session_mode.rs` adjusts copy and which alerts fire:
 
 - **Practice** — pace vs personal best emphasized
-- **Qualifying** — session-best deltas on sectors
+- **Qualifying** — position and gaps after every lap
 - **Race** — fuel strategy, race clock, pits open, position callouts
 
 Session reset clears coach state when track or session type changes.
@@ -147,7 +147,7 @@ Session reset clears coach state when track or session type changes.
 | `stop_audio_coach` | Stop queue and player |
 | `get_audio_coach_status` | Active flag, last message, active pack id / name, Spotter and Engineer completeness |
 | `get_audio_coach_message` | Last spoken line |
-| `test_audio_coach` | One-shot lap callout (radio beep, `lap`, lap number + time + delta) with the active pack and volume; returns the text and any missing clip keys |
+| `test_audio_coach` | One-shot lap callout, the same line as the Voice Studio "Lap time + delta" preset ("Lap 12, 1 minute 29.5, 3 tenths off best pace", after the radio beep when it is on), with the active pack and volume; returns the text and any missing clip keys |
 
 Voice pack, recording, and preview commands are listed in [VOICE_PACKS.md](VOICE_PACKS.md) and [API.md](API.md).
 

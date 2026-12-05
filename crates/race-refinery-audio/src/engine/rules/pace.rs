@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use race_refinery_settings::AppSettings;
 
 use super::super::super::phrasing::{
-    push_delta, push_fuel_status, push_gap_seconds, push_lap_time_callout, push_position,
+    push_fuel_status, push_gap_seconds, push_lap_time_callout, push_position,
     push_sector_time_callout, push_uint,
 };
 use super::super::super::queue::SpeechPriority;
@@ -11,8 +11,8 @@ use super::super::super::speech::{SpeechPlan, SpeechUnit};
 use super::super::candidate::{Candidate, Mark};
 use super::super::context::RaceContext;
 use super::super::helpers::{
-    chatter_allows_normal, chatter_allows_verbose, chatter_is_verbose, estimate_laps_remaining,
-    push_pace_delta_units, push_pace_delta_with_suffix, wrap_with_radio,
+    chatter_allows_normal, chatter_is_verbose, estimate_laps_remaining, push_off_best,
+    push_versus_previous_lap, wrap_with_radio,
 };
 use super::super::rule::Rule;
 
@@ -21,6 +21,9 @@ pub struct PaceRule {
     announced_sectors: HashSet<i32>,
     best_sector_ms: HashMap<i32, f64>,
     best_lap_ms: Option<f64>,
+    /// Time of the lap just finished, kept only while it was valid, so the
+    /// next lap can be compared with it.
+    previous_valid_lap_ms: Option<f64>,
     last_lap_seen: Option<f64>,
     pending_lap_plan: Option<SpeechPlan>,
     last_announced_position: Option<i32>,
@@ -33,6 +36,7 @@ impl PaceRule {
             announced_sectors: HashSet::new(),
             best_sector_ms: HashMap::new(),
             best_lap_ms: None,
+            previous_valid_lap_ms: None,
             last_lap_seen: None,
             pending_lap_plan: None,
             last_announced_position: None,
@@ -84,7 +88,9 @@ impl Rule for PaceRule {
                     ));
                     self.best_lap_ms =
                         Some(self.best_lap_ms.map(|b| b.min(lap_ms)).unwrap_or(lap_ms));
+                    self.previous_valid_lap_ms = Some(lap_ms);
                 } else if settings.audio_invalid_lap_enabled {
+                    self.previous_valid_lap_ms = None;
                     let mut units = vec![
                         SpeechUnit::Clip("lap_invalid".into()),
                         SpeechUnit::Clip("lap".into()),
@@ -93,6 +99,7 @@ impl Rule for PaceRule {
                     self.pending_lap_plan =
                         Some(wrap_with_radio(settings, SpeechPlan::sequence(units)));
                 } else {
+                    self.previous_valid_lap_ms = None;
                     let mut units = vec![SpeechUnit::Clip("lap".into())];
                     push_lap_time_callout(&mut units, completed_lap, lap_ms);
                     units.push(SpeechUnit::Clip("out_lap".into()));
@@ -131,7 +138,7 @@ impl Rule for PaceRule {
             let is_pb = prev_best.map(|b| ms < b - 20.0).unwrap_or(true);
             let plan = wrap_with_radio(
                 settings,
-                self.sector_plan(ctx, settings, sector.sector_num, ms, prev_best, is_pb),
+                self.sector_plan(ctx, sector.sector_num, ms, prev_best, is_pb),
             );
             out.push(Candidate {
                 priority: SpeechPriority::PACE,
@@ -183,7 +190,6 @@ impl PaceRule {
     fn sector_plan(
         &self,
         ctx: &RaceContext<'_>,
-        settings: &AppSettings,
         sector_num: i32,
         ms: f64,
         prev_best: Option<f64>,
@@ -192,36 +198,22 @@ impl PaceRule {
         let mut units = vec![SpeechUnit::Clip("sector".into())];
         push_sector_time_callout(&mut units, sector_num, ms);
 
-        if is_pb && prev_best.is_some() {
-            units.push(SpeechUnit::Clip("pb_sector".into()));
-        } else if let Some(b) = prev_best {
-            if !is_pb {
-                push_pace_delta_units(&mut units, ms - b);
+        // One comparison, with the sector's own best: nothing the first time through.
+        if let Some(best) = prev_best {
+            if is_pb {
+                units.push(SpeechUnit::Clip("pb_sector".into()));
+            } else {
+                push_off_best(&mut units, ms - best, "off_best_sector");
             }
         }
 
-        let show_live_pace = !(!is_pb && prev_best.is_some() && ms > prev_best.unwrap() + 20.0);
-        if show_live_pace {
-            if let Some(d) = ctx
-                .snap
-                .delta_to_best_ms
-                .filter(|d| d.abs() > 80.0 && ctx.snap.lap_dist_pct > 0.05)
-            {
-                if d > 0.0 {
-                    units.push(SpeechUnit::Clip("pace_off_pb_intro".into()));
-                    push_delta(&mut units, d);
-                } else {
-                    units.push(SpeechUnit::Clip("pace_on_pb".into()));
-                }
-            }
-        }
-
-        if chatter_allows_verbose(settings)
-            && (ctx.session_mode.is_qual() || ctx.session_mode.is_practice())
+        // The running lap, only when it is up and this sector did not lose time.
+        let sector_slower = !is_pb && prev_best.is_some_and(|b| ms > b + 20.0);
+        if !sector_slower
+            && ctx.snap.lap_dist_pct > 0.05
+            && ctx.snap.delta_to_best_ms.is_some_and(|d| d < -80.0)
         {
-            if let Some(d) = ctx.snap.delta_to_session_best_ms.filter(|d| d.abs() > 80.0) {
-                push_pace_delta_units(&mut units, d);
-            }
+            units.push(SpeechUnit::Clip("pace_on_pb".into()));
         }
 
         SpeechPlan::sequence(units)
@@ -240,23 +232,22 @@ impl PaceRule {
         let mut units = vec![SpeechUnit::Clip("lap".into())];
         push_lap_time_callout(&mut units, lap_num, lap_ms);
 
-        if is_pb && prev_best.is_some() {
-            units.push(SpeechUnit::Clip("pb_new".into()));
-        } else if let Some(best) = prev_best {
-            push_pace_delta_units(&mut units, lap_ms - best);
-        }
-
-        if let Some(last) = ctx.snap.delta_to_last_ms {
-            if last.abs() > 80.0 && prev_best.is_some() && !is_pb {
-                push_pace_delta_with_suffix(&mut units, last, "versus_previous_lap");
+        // Against the personal best: nothing on the first timed lap.
+        if let Some(best) = prev_best {
+            if is_pb {
+                units.push(SpeechUnit::Clip("pb_new".into()));
+            } else {
+                push_off_best(&mut units, lap_ms - best, "pace_off_pb_intro");
             }
-        }
 
-        if ctx.session_mode.is_qual()
-            || (ctx.session_mode.is_practice() && chatter_is_verbose(settings))
-        {
-            if let Some(d) = ctx.snap.delta_to_session_best_ms.filter(|d| d.abs() > 80.0) {
-                push_pace_delta_with_suffix(&mut units, d, "off_session_best");
+            // Against the lap before, from the two times the rule holds (iRacing's
+            // running delta just after the line belongs to the new lap). Left out
+            // when that lap was the best, since the line before already said it.
+            if let Some(previous) = self.previous_valid_lap_ms {
+                let delta = lap_ms - previous;
+                if !is_pb && delta.abs() > 80.0 && previous - best >= 50.0 {
+                    push_versus_previous_lap(&mut units, delta);
+                }
             }
         }
 
