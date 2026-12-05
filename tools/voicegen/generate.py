@@ -19,11 +19,7 @@ import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[1]
-PHRASES = REPO / "crates" / "race-refinery-audio" / "src" / "phrases.txt"
-BUNDLED = REPO / "src-tauri" / "resources" / "audio" / "coach" / "default"
-OUT = HERE / "out"
+from common import BUNDLED, HERE, OUT, PHRASES, Phrase, guard_reviewed_pack, read_registry
 
 # Keep every model download inside this folder, even if HF_HOME is already set.
 os.environ["HF_HOME"] = str(HERE / ".cache" / "huggingface")
@@ -54,13 +50,6 @@ SEEDS = (1, 2, 3)
 
 
 @dataclass
-class Phrase:
-    section: str
-    key: str
-    prompt: str
-
-
-@dataclass
 class Take:
     audio: np.ndarray  # cleaned, PACK_RATE, float32
     text: str
@@ -70,23 +59,6 @@ class Take:
     @property
     def duration(self) -> float:
         return len(self.audio) / PACK_RATE
-
-
-def read_registry(path: Path) -> list[Phrase]:
-    phrases: list[Phrase] = []
-    section = ""
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            section = line[1:-1].strip()
-            continue
-        key, sep, prompt = line.partition("=")
-        if not sep or not key.strip():
-            sys.exit(f"phrases.txt: cannot parse line: {raw!r}")
-        phrases.append(Phrase(section, key.strip(), prompt.strip()))
-    return phrases
 
 
 def reference_duration(key: str) -> float | None:
@@ -197,6 +169,8 @@ def write_wav(path: Path, audio: np.ndarray) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--voice", required=True, help="Kokoro voice name, e.g. am_michael")
+    parser.add_argument("--force", action="store_true",
+                        help="delete the pack even if out/review.json has review work for it")
     args = parser.parse_args()
     voice = args.voice
 
@@ -204,6 +178,8 @@ def main() -> int:
     pack_id = f"proto-kokoro-{voice.replace('_', '-')}"
     pack = OUT / pack_id
     if pack.exists():
+        if not guard_reviewed_pack(OUT, pack_id, args.force):
+            return 1
         shutil.rmtree(pack)
     takes_dir = pack / "takes"
     takes_dir.mkdir(parents=True)
