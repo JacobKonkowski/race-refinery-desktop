@@ -74,6 +74,8 @@ fn display_units(units: &[SpeechUnit]) -> String {
                     _ => words.push(digits),
                 }
                 open_tens = !decimal && n >= 20 && n.is_multiple_of(10);
+                // A decimal is one digit (tenths), so the next number is a new word.
+                decimal = false;
                 glue = false;
                 continue;
             }
@@ -117,7 +119,8 @@ fn display_units(units: &[SpeechUnit]) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::phrasing::{
-        push_delta, push_gap_seconds, push_lap_time_callout, push_position, push_uint,
+        push_delta, push_delta_amount, push_gap_seconds, push_lap_time, push_lap_time_callout,
+        push_position, push_uint,
     };
     use super::*;
 
@@ -150,6 +153,22 @@ mod tests {
     fn deltas_gaps_and_positions() {
         assert_eq!(text(|u| push_delta(u, -1_440.0)), "1.4 seconds faster.");
         assert_eq!(text(|u| push_delta(u, 350.0)), "4 tenths slower.");
+        assert_eq!(
+            text(|u| {
+                push_lap_time_callout(u, 12, 89_452.0);
+                push_delta_amount(u, 300.0);
+                u.push(SpeechUnit::Clip("pace_off_pb_intro".into()));
+            }),
+            "12, 1 minute 29.5 3 tenths off best pace."
+        );
+        assert_eq!(
+            text(|u| {
+                push_lap_time(u, 31_420.0);
+                push_delta_amount(u, 1_240.0);
+                u.push(SpeechUnit::Clip("off_best_sector".into()));
+            }),
+            "31.4 1.2 seconds off best sector."
+        );
         assert_eq!(text(|u| push_gap_seconds(u, 3.0)), "3 seconds");
         assert_eq!(text(|u| push_position(u, 24)), "P24");
         assert_eq!(text(|u| push_position(u, 31)), "P31");
