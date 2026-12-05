@@ -117,7 +117,7 @@ export function VoiceStudioPage() {
         </div>
         <div className="panel-body">
           <p className="muted small studio-intro">
-            The coach speaks only with recorded clips. Record each phrase once and callouts like
+            The coach only speaks the clips in a pack. Record each phrase once and callouts like
             lap times are stitched together from them. Clips that are missing are skipped on
             track. Finish <strong>Spotter</strong> first for flags and traffic, then{" "}
             <strong>Engineer</strong> for numbers.

@@ -41,11 +41,11 @@ Restart iRacing after changing. Record with **Alt+L** → `Documents\iRacing\tel
 
 ## Coach voice
 
-The coach speaks only human recordings from a **voice pack**; there is no text-to-speech and nothing to download. The bundled pack under `src-tauri/resources/audio/coach/default/` is a complete recorded voice and is used out of the box. To use a different voice:
+The coach speaks only clips from a **voice pack**, made ahead of time; nothing is synthesized while you drive and there is nothing to download. Two complete built-in voices ship with the app, generated ahead of time: **Heart** (`src-tauri/resources/audio/coach/default/`, used out of the box) and **Puck** (`coach/puck/`). To use a different voice:
 
 1. Open **Voice Studio** (sidebar), create a pack, and record the **Spotter** tier first (flags, traffic, race clock). Add the **Engineer** tier (numbers and glue words) for lap times, gaps, and fuel.
 2. Or import a shared pack in **Settings → Audio coach → Import zip**.
-3. Select the pack in **Settings → Audio coach → Voice pack**.
+3. Select the pack (or Puck) in **Settings → Audio coach → Voice pack**.
 
 Test Coach plays a sample lap callout with the active pack and volume, and lists any clips it skipped. See [VOICE_PACKS.md](VOICE_PACKS.md).
 

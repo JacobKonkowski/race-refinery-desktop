@@ -60,7 +60,7 @@ Start with [ARCHITECTURE.md](ARCHITECTURE.md) for the system map.
 
 ## Coach voice clips
 
-The coach speaks only human recordings; there is no clip generator. Phrase keys and prompts live in `crates/race-refinery-audio/src/phrases.txt`, and clips are recorded in the app's Voice Studio. The bundled pack (`src-tauri/resources/audio/coach/default/`) is the maintainer's recorded voice; only change it with new recordings from the same speaker, and record a clip for any new phrase key (the `bundled_pack_records_every_phrase` test enforces this). See [VOICE_PACKS.md](VOICE_PACKS.md) and [AUDIO_COACH.md](AUDIO_COACH.md).
+The coach plays only clips made ahead of time; nothing is synthesized at run time. Phrase keys and prompts live in `crates/race-refinery-audio/src/phrases.txt`. The two built-in packs (`src-tauri/resources/audio/coach/default/` and `coach/puck/`) are generated with the dev-time tool in [`tools/voicegen`](../tools/voicegen/README.md): `generate.py` makes the clips, `review.py` is where each clip and number chain is marked good or bad, and `export.py` copies a fully reviewed pack into the app. Never copy clips into those folders by hand. A new phrase key needs a clip in **each** built-in pack (the `every_built_in_pack_records_every_phrase` test enforces this). User packs are recorded in the app's Voice Studio. See [VOICE_PACKS.md](VOICE_PACKS.md) and [AUDIO_COACH.md](AUDIO_COACH.md).
 
 ---
 

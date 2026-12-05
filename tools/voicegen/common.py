@@ -1,4 +1,5 @@
-"""Pieces shared by generate.py and review.py: paths, the phrase registry and the review file.
+"""Pieces shared by generate.py, review.py and export.py: paths, the phrase registry, the
+review file and the review chains.
 
 Standard library only, so review.py can start without the audio packages.
 """
@@ -17,6 +18,28 @@ PHRASES = REPO / "crates" / "race-refinery-audio" / "src" / "phrases.txt"
 BUNDLED = REPO / "src-tauri" / "resources" / "audio" / "coach" / "default"
 OUT = HERE / "out"
 REVIEW_FILE = "review.json"
+
+
+# Chains of keys as preset_plan in crates/race-refinery-audio/src/preview.rs builds them,
+# worked out from the push_* helpers in phrasing.rs. An int is a pause in milliseconds.
+CHAINS: list[tuple[str, str, list[str | int]]] = [
+    ("lap", "Lap 12, 1:29.452, 0.3 faster",
+     ["lap", "n12", 180, "n1", "minute", "n20", "n9", "point", "n5", "n3", "tenths", "faster"]),
+    ("sector", "Sector 2, 31.420, 1.24 slower",
+     ["sector", "n2", 180, "n30", "n1", "point", "n4", "n1", "point", "n2", "seconds", "slower"]),
+    ("gap", "Gap ahead 1.4 s, behind 3.0 s",
+     ["gap_ahead", "n1", "point", "n4", "seconds", "gap_behind", "n3", "seconds"]),
+    ("position", "Up to P7", ["position_up", "n7"]),
+    ("fuel", "Fuel low, 12 L, 5.6 laps",
+     ["fuel_low", "fuel", "n12", "liters", "about", "n6", "laps", "of_fuel"]),
+    ("incident", "15 incidents, limit 17", ["incident_intro", "n15", "limit", "n17"]),
+    ("numbers", "29, then 45", ["n20", "n9", 300, "n40", "n5"]),
+    # Not presets: chains that stress the numbers.
+    ("lap_oh", "Lap 7, 1:05.3 (with \"oh\")",
+     ["lap", "n7", 180, "n1", "oh", "n5", "point", "n3"]),
+    ("gap_under_second", "Gap ahead 0.8 s", ["gap_ahead", "n0", "point", "n8", "seconds"]),
+    ("count", "Count 1 to 10", [f"n{i}" for i in range(1, 11)]),
+]
 
 
 @dataclass

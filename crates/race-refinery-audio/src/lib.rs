@@ -1,4 +1,4 @@
-//! Audio coach: human-recorded voice packs stitched into callouts.
+//! Audio coach: voice packs of clips made ahead of time, stitched into callouts.
 //!
 //! - [`phrases`] — registry of every clip key, its prompt, and its Spotter / Engineer tier
 //! - [`pack`] — pack folders (`meta.json`, `manifest.json`, `{key}.wav`) and the active-pack resolver
@@ -47,7 +47,8 @@ use queue::SpeechQueue;
 use record::Recorder;
 use speech::SpeechUnit;
 
-/// Bundled voice pack folder relative to a resource root.
+/// Folder of the default built-in voice pack relative to a resource root. The other
+/// built-in packs are its siblings (see [`pack::BUILT_IN_PACKS`]).
 pub const COACH_CLIPS_REL: &str = "resources/audio/coach/default";
 
 pub struct AudioCoachService {
@@ -105,7 +106,7 @@ impl AudioCoachService {
         *self.bundled_dir.lock() = Some(dir);
     }
 
-    /// Bundled pack plus user packs under the app data folder.
+    /// Built-in packs plus user packs under the app data folder.
     pub fn pack_store(&self) -> PackStore {
         PackStore::new(bundled_pack_dir(self), self.user_root.clone())
     }
@@ -294,6 +295,7 @@ fn play(
 mod tests {
     use std::path::PathBuf;
 
+    use super::pack::{BUILT_IN_PACKS, BUNDLED_PACK_ID};
     use super::speech::SpeechPlan;
     use super::{bundled_pack_dir, clip_dir_candidates, workspace_clips_dir, AudioCoachService};
 
@@ -303,15 +305,71 @@ mod tests {
         assert_eq!(plan.display_text(), "");
     }
 
+    /// Each built-in pack folder committed in the repo, with its id.
+    fn built_in_dirs() -> Vec<(&'static str, PathBuf)> {
+        let default = workspace_clips_dir();
+        BUILT_IN_PACKS
+            .iter()
+            .map(|&id| {
+                let dir = if id == BUNDLED_PACK_ID {
+                    default.clone()
+                } else {
+                    default.parent().unwrap().join(id)
+                };
+                (id, dir)
+            })
+            .collect()
+    }
+
     #[test]
-    fn bundled_pack_records_every_phrase() {
-        let dir = workspace_clips_dir();
-        assert!(dir.join("manifest.json").is_file());
-        assert!(dir.join("meta.json").is_file());
+    fn every_built_in_pack_records_every_phrase() {
         let service = AudioCoachService::with_user_root(PathBuf::from("no-user-packs"));
-        let pack = service.pack_store().bundled().unwrap();
-        assert!(pack.read_only());
-        assert_eq!(pack.status().missing, Vec::<String>::new());
+        let store = service.pack_store();
+        for (id, dir) in built_in_dirs() {
+            assert!(dir.is_dir(), "{id}: folder missing");
+            assert!(
+                dir.join("manifest.json").is_file(),
+                "{id}: no manifest.json"
+            );
+            assert!(dir.join("meta.json").is_file(), "{id}: no meta.json");
+            let pack = store.resolve(id).unwrap();
+            assert_eq!(pack.id, id);
+            assert_eq!(pack.dir, dir);
+            assert!(pack.read_only(), "{id}: not read-only");
+            assert_eq!(pack.status().missing, Vec::<String>::new(), "{id}");
+        }
+    }
+
+    #[test]
+    fn built_in_clips_are_22khz_mono_16_bit() {
+        for (id, dir) in built_in_dirs() {
+            let pack =
+                super::VoicePack::load(id.into(), super::pack::PackKind::Bundled, dir).unwrap();
+            for key in pack.clips.keys() {
+                let path = pack.clip_path(key).unwrap();
+                let spec = hound::WavReader::open(&path).unwrap().spec();
+                assert_eq!(
+                    (spec.sample_rate, spec.channels, spec.bits_per_sample),
+                    (22_050, 1, 16),
+                    "{}",
+                    path.display()
+                );
+                assert_eq!(spec.sample_format, hound::SampleFormat::Int);
+            }
+        }
+    }
+
+    /// The bundle ships whole folders, so anything else in one would ship too.
+    #[test]
+    fn built_in_folders_hold_only_clips_and_pack_files() {
+        for (id, dir) in built_in_dirs() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let ok = entry.path().is_file()
+                    && (name.ends_with(".wav") || name == "manifest.json" || name == "meta.json");
+                assert!(ok, "{id}: unexpected {name}");
+            }
+        }
     }
 
     #[test]

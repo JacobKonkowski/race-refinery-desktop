@@ -14,12 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Home page** with a debrief of the last session (where the time went and why), personal bests with trends, and a ready-to-drive checklist.
 - **Session picker** (Ctrl+K) on every page, and comparison against your all-time best from another session.
 - **Overlays page** with a drag-to-place monitor layout editor.
+- **Puck**, a second built-in coach voice, read-only and selectable in Settings → Audio coach like any other pack.
 
 ### Changed
 
 - **Renamed from PitWall to Race Refinery.** Bundle ID is now `com.racerefinery.desktop`, crates are `race-refinery-*`, the OpenXR layer is `XR_APILAYER_RACE_REFINERY_overlay` (`race-refinery-openxr-layer.dll`), and the VR shared memory is `Local\RaceRefineryVR`.
 - **Clean break, no migration.** Settings, the session database, and the track map cache now live in `%LOCALAPPDATA%\race-refinery\` and start fresh; the old `%LOCALAPPDATA%\pitwall-desktop\` folder is not read. Reinstall the VR layer from Live → Install VR layer; installing removes any old PitWall layer registration.
-- **Audio coach is clips-only.** Piper and Windows speech are gone. Every word is a human recording from the active voice pack; the bundled default is the maintainer's voice. Retired settings `audioCoachVoice` / `audioCoachRate` are ignored on load.
+- **Audio coach is clips-only.** Piper and Windows speech are gone. Every word is a clip from the active voice pack, made ahead of time; nothing is synthesized at run time. Retired settings `audioCoachVoice` / `audioCoachRate` are ignored on load.
+- **New default coach voice, Heart**, generated ahead of time with Kokoro-82M and reviewed clip by clip. The pack id stays `default`, so no setting changes; the recorded default voice is removed.
 - **Track names include the layout** (e.g. `Daytona International Speedway - Oval`), so layouts no longer share a map or compare with each other. Existing sessions are renamed from their IBT on launch when the file is still there.
 
 - **Redesigned interface**: left navigation rail, new default palette with timing-screen purple and green, and bundled fonts.

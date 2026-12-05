@@ -30,6 +30,7 @@
     "targets": "all",
     "resources": [
       "resources/audio/coach/default/**/*",
+      "resources/audio/coach/puck/**/*",
       "resources/openxr-layer/**/*"
     ],
     "icon": [

@@ -1,6 +1,6 @@
 //! Racing-radio phrasing for live numbers, composed from voice pack clips
 //! (`n0`-`n20`, round tens, `point`, `minute`, ...) so every number is spoken in
-//! the same recorded voice as the fixed callouts.
+//! the same voice as the fixed callouts.
 
 use super::speech::SpeechUnit;
 

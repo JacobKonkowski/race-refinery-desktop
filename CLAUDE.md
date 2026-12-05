@@ -90,7 +90,7 @@ those under "Not checked" in the report for the user to try.
 - IPC JSON is camelCase; TypeScript types in `src/shared/types.ts` mirror the Rust structs.
 - The coach never synthesizes speech at run time: every callout is clips from the active voice
   pack. Phrase keys in `crates/race-refinery-audio/src/phrases.txt` are part of the pack format;
-  never rename one. A new key needs a clip in the bundled pack (a test enforces it).
+  never rename one. A new key needs a clip in each built-in pack (a test enforces it).
 - New dependencies must pass `deny.toml` (MIT-compatible licenses). Nothing GPL is linked or
   bundled. Do not copy code, phrases or audio from other apps.
 - A change is not done until the docs that cover it are updated in the same branch.

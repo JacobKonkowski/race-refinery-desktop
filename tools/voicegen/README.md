@@ -1,9 +1,11 @@
-# voicegen: prototype voice packs
+# voicegen: generated voice packs
 
-A dev-time script that builds complete Race Refinery voice packs from the stock voices of
+Dev-time scripts that build complete Race Refinery voice packs from the stock voices of
 [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M), an openly licensed text-to-speech
-model. The packs are for listening tests only: nothing here ships with the app, and the app
-itself never synthesizes speech.
+model, review them by ear, and copy the chosen ones into the app. The app's two built-in
+voices, Heart (`af_heart`) and Puck (`am_puck`), were made this way. Generated clips reach the
+repository only through `export.py`, as finished packs; `out/` is a local, uncommitted
+workshop. The app itself never synthesizes speech.
 
 ## Setup
 
@@ -38,11 +40,12 @@ The script:
 2. Generates one take per phrase. For numbers and glue words (`[engineer numbers]`,
    `[engineer glue]`) it generates three seeds with the plain prompt and three with a full
    stop added ("Seven."), and keeps the take whose length is closest to the same clip in the
-   bundled pack. The others go to `takes/`.
+   bundled default pack (`src-tauri/resources/audio/coach/default/`, which is now the shipped
+   Heart voice). The others go to `takes/`.
 3. Cleans each take the way Voice Studio does: 22,050 Hz mono, 40 ms lead-in and 90 ms tail,
    voiced level near -18 dBFS with peaks under -1 dBFS, 5 ms fades, 16-bit PCM.
 4. Rejects a take that is silent, clipped, shorter than 0.15 s, or more than twice as long as
-   the bundled clip, and tries again (up to three times). Kokoro's timing does not change with
+   the bundled default clip, and tries again (up to three times). Kokoro's timing does not change with
    the seed, so each retry also speaks 10% faster. Each rejected take prints one line.
 
 Output goes to `out/proto-kokoro-<voice>/` (for example `out/proto-kokoro-am-michael/`):
@@ -74,8 +77,9 @@ uv run review.py
 ```
 
 This opens a local page (on `127.0.0.1:8765`; `--port` picks another, `--no-open` skips the
-browser) with every pack under `out/` side by side, and the bundled pack first as
-"Bundled (recorded)". It needs only the Python standard library.
+browser) with every pack under `out/` side by side, and the app's default built-in pack
+first as "Bundled default" (the shipped Heart voice; Puck is not shown). It needs only the
+Python standard library.
 
 - **Clips**: one row per key, grouped by section, one column per pack. Click a cell to play it.
   A cell shows its verdict and tags: `stop` (the take chosen had a full stop added), `×1.1`
@@ -105,12 +109,41 @@ For a voice worth keeping, check it where the coach plays it:
    `tools/voicegen/out/`.
 2. Open **Voice Studio → Preview** and play the presets (lap time, sector, gap, position,
    fuel, the two-digit numbers) and the **Spotter playlist**.
-3. Repeat for the bundled pack to compare.
+3. Repeat for the built-in packs to compare.
+
+## Export
+
+```powershell
+uv run export.py default
+uv run export.py puck
+uv run export.py --all
+```
+
+Copies a reviewed pack from `out/` into the app as a built-in pack. The packs are fixed in
+the script: `default` (Heart) comes from `out/proto-kokoro-af-heart/` and `puck` (Puck) from
+`out/proto-kokoro-am-puck/`, into `src-tauri/resources/audio/coach/<target>/`.
+
+It refuses, writes nothing and lists every problem unless:
+
+- every phrase key has a clip verdict of good in `out/review.json`;
+- all ten review chains have a verdict of good, and no other chain verdict for the pack is bad;
+- every `{key}.wav` exists and is 22,050 Hz, mono, 16-bit PCM;
+- the target folder holds only `*.wav`, `manifest.json` and `meta.json` (anything else, such as
+  a subfolder, has to be removed by hand).
+
+There is no `--force`. On success it empties the target of clips, copies each `{key}.wav`
+byte for byte (no trimming or re-encoding), and writes `manifest.json` and `meta.json` (name,
+author "Generated with Kokoro-82M (hexgrad)", licence Apache-2.0). Nothing from `takes/`, and
+nothing else in the pack folder, is copied. `out/` is only read.
+
+Commit the changed folder: the exported pack is what ships. A new phrase key needs a clip in
+each built-in pack, so both have to be exported again.
 
 ## License and credit
 
 The Kokoro-82M model and its voices are by hexgrad, released under the Apache License 2.0.
-Generated packs are marked `Apache-2.0` in `meta.json`. Kokoro's model card credits CC BY
+Generated packs are marked `Apache-2.0` in `meta.json`, and `NOTICE` credits the model for
+the built-in packs. Kokoro's model card credits CC BY
 training audio only for some Japanese and French voices; none of the English voices used here
 is among them.
 

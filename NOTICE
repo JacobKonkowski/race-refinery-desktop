@@ -1,7 +1,7 @@
 # Third-party notices
 
 Race Refinery is MIT-licensed (see [LICENSE](LICENSE)). It redistributes
-dependencies from crates.io and npm.
+dependencies from crates.io and npm, and bundles the fonts and audio listed below.
 
 ## Generating this file
 
@@ -23,6 +23,13 @@ for Apache-2.0 / MIT crates are available from crates.io / the package LICENSE f
 
 Inter, Barlow Semi Condensed and JetBrains Mono are bundled from the `@fontsource`
 npm packages under the SIL Open Font License 1.1.
+
+## Bundled audio
+
+The two built-in coach voice packs (Heart and Puck, under `resources/audio/coach/`) were
+generated ahead of time with [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) by
+hexgrad, released under the Apache License 2.0. The app does not include the model and
+synthesizes no speech at run time.
 
 ## Policy
 

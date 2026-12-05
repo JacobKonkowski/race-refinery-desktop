@@ -46,7 +46,7 @@ compact pack indicator.
 
 ## Audio coach
 
-Every callout is a **human recording** from the active voice pack: fixed phrases are one clip, and lap times, gaps, and positions are composed from recorded number clips.
+Every callout is a **clip made ahead of time** from the active voice pack (recorded, or generated for the built-in packs): fixed phrases are one clip, and lap times, gaps, and positions are composed from number clips.
 Full pipeline, priority order, and session modes: **[AUDIO_COACH.md](AUDIO_COACH.md)**; recording and sharing packs: **[VOICE_PACKS.md](VOICE_PACKS.md)**.
 
 The coach ([`engine/`](../crates/race-refinery-audio/src/engine/)) speaks at most one alert per 250 ms tick. Lower-priority alerts wait for the next tick rather than being dropped.
