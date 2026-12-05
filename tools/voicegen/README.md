@@ -17,7 +17,8 @@ uv sync
 ```
 
 The first run downloads the Kokoro weights and the chosen voice (about 330 MB) from Hugging
-Face into `.cache/`. The Python packages (PyTorch for the CPU, Kokoro, spaCy and its small
+Face into `.cache/`; the script always points `HF_HOME` there, even if it is already set
+elsewhere. The Python packages (PyTorch for the CPU, Kokoro, spaCy and its small
 English model) take about 1.1 GB in `.venv/`. No GPU and no system install of espeak-ng are
 needed: the `espeakng-loader` package ships its own copy.
 
@@ -54,7 +55,12 @@ proto-kokoro-am-michael/
   takes/           unused takes ({key}.{n}-{plain|stop}-seed{s}-x{speed}.wav) and summary.json
 ```
 
-To swap in another take, copy it over `{key}.wav` in the pack folder.
+`takes/summary.json` lists rejected takes and timing, and under `chosen` records which take
+became each `{key}.wav`: the prompt text, `plain` or `stop` (full stop added), the seed and
+the speed.
+
+To swap in another take, copy it over `{key}.wav` in the pack folder. A new run deletes the
+pack folder, so any take swapped in by hand is lost.
 
 ## Listen
 

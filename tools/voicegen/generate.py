@@ -25,8 +25,8 @@ PHRASES = REPO / "crates" / "race-refinery-audio" / "src" / "phrases.txt"
 BUNDLED = REPO / "src-tauri" / "resources" / "audio" / "coach" / "default"
 OUT = HERE / "out"
 
-# Keep every model download inside this folder.
-os.environ.setdefault("HF_HOME", str(HERE / ".cache" / "huggingface"))
+# Keep every model download inside this folder, even if HF_HOME is already set.
+os.environ["HF_HOME"] = str(HERE / ".cache" / "huggingface")
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 warnings.filterwarnings("ignore")
 
@@ -213,6 +213,7 @@ def main() -> int:
     rejects: list[str] = []
     failed: list[str] = []
     manifest: dict[str, str] = {}
+    chosen: dict[str, dict] = {}
     started = time.perf_counter()
 
     for phrase in phrases:
@@ -243,6 +244,12 @@ def main() -> int:
                 continue
         write_wav(pack / f"{phrase.key}.wav", best.audio)
         manifest[phrase.key] = f"{phrase.key}.wav"
+        chosen[phrase.key] = {
+            "text": best.text,
+            "prompt": "stop" if best.text != phrase.prompt else "plain",
+            "seed": best.seed,
+            "speed": best.speed,
+        }
 
     elapsed = time.perf_counter() - started
     generated = synth.calls
@@ -264,6 +271,7 @@ def main() -> int:
         "synthesisCalls": generated,
         "seconds": round(elapsed, 1),
         "secondsPerCall": round(elapsed / max(generated, 1), 3),
+        "chosen": chosen,
     }
     (takes_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(f"{pack_id}: wrote {len(manifest)}/{len(phrases)} clips, {generated} syntheses in "
