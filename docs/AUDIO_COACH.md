@@ -72,7 +72,7 @@ A plan's clips are rendered into runs: consecutive clips and pauses are stitched
 | Fuel short | `about` N `laps` `short` |
 | Incidents | `incident_intro` + count, plus `limit` + limit once within two of it |
 
-A 180 ms pause separates a lap or sector number from its time, so "lap 20, 1 minute" is not heard as "lap twenty-one minute". `SpeechPlan::display_text` reads number clips back as digits for the UI (`[lap] 12, 1 minute 29.5 3 tenths off best pace.`).
+A 180 ms pause separates a lap or sector number from its time, so "lap 20, 1 minute" is not heard as "lap twenty-one minute". `SpeechPlan::display_text` reads number clips back as digits for the UI (`[lap] 12, 1 minute 29.5, 3 tenths off best pace.`).
 
 ---
 

@@ -366,7 +366,7 @@ mod tests {
         );
         assert_eq!(
             preset_plan("lap").unwrap().display_text(),
-            "[lap] 12, 1 minute 29.5 3 tenths off best pace."
+            "[lap] 12, 1 minute 29.5, 3 tenths off best pace."
         );
     }
 
