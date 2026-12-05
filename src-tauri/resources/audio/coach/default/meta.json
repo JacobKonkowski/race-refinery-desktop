@@ -1,7 +1,7 @@
 {
-  "name": "Race Refinery default",
-  "author": "Race Refinery",
+  "name": "Heart",
+  "author": "Generated with Kokoro-82M (hexgrad)",
   "language": "en",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "formatVersion": 1
 }
