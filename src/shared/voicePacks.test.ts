@@ -24,6 +24,14 @@ describe("packLabel", () => {
     );
     expect(packLabel(pack({ kind: "folder" }))).toBe("Mine (folder)");
   });
+
+  it("labels every built-in pack as bundled", () => {
+    const builtIns = [
+      pack({ id: "default", kind: "bundled", readOnly: true, name: "Heart" }),
+      pack({ id: "puck", kind: "bundled", readOnly: true, name: "Puck" }),
+    ];
+    expect(builtIns.map(packLabel)).toEqual(["Heart (bundled)", "Puck (bundled)"]);
+  });
 });
 
 describe("coachTestMessage", () => {

@@ -158,9 +158,9 @@ export function VoicePackSection({ packId, flushSave, onSettings, onSelect, onTe
         </div>
       ) : null}
       <p className="muted small">
-        The coach only speaks recorded clips, so a callout with a missing clip is skipped. Record
-        the Spotter set first: it covers flags, traffic, and other safety calls. The bundled pack
-        is read-only; clone it to record your own.
+        The coach only speaks the clips in a pack, so a callout with a missing clip is skipped.
+        Record the Spotter set first: it covers flags, traffic, and other safety calls. Bundled
+        packs are read-only; clone one to record your own.
       </p>
       <div className="btn-row voice-pack-actions">
         <button
@@ -185,7 +185,7 @@ export function VoicePackSection({ packId, flushSave, onSettings, onSelect, onTe
           type="button"
           className="btn"
           disabled={busy || !active || active.readOnly}
-          title={active?.readOnly ? "Clone the bundled pack first" : undefined}
+          title={active?.readOnly ? "Clone this bundled pack first" : undefined}
           onClick={() => void importWavs()}
         >
           Import WAVs

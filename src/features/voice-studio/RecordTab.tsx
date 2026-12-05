@@ -338,7 +338,7 @@ export function RecordTab({
         <div className="panel-body">
           {pack.readOnly ? (
             <div className="studio-readonly">
-              <span>The bundled pack is read-only. Clone it to record your own voice.</span>
+              <span>This bundled pack is read-only. Clone it to record your own voice.</span>
               <button type="button" className="btn btn-primary" onClick={onClone}>
                 Clone pack
               </button>

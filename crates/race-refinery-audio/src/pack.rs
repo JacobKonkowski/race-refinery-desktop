@@ -1,8 +1,8 @@
 //! Voice packs: a folder of `{key}.wav` clips plus `meta.json` and `manifest.json`.
 //!
-//! Three kinds share one format: the read-only bundled `default`, user packs under
-//! the app data folder (addressed by id), and folders linked from anywhere on disk
-//! (addressed by absolute path).
+//! Three kinds share one format: the read-only built-in packs (`default` and the ones in
+//! [`BUILT_IN_PACKS`]), user packs under the app data folder (addressed by id), and folders
+//! linked from anywhere on disk (addressed by absolute path).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -14,8 +14,11 @@ use serde::{Deserialize, Serialize};
 use super::phrases::{is_pack_key, phrases, Tier, RADIO_BEEP_KEY};
 
 pub const PACK_FORMAT_VERSION: u32 = 1;
-/// Pack id of the bundled pack shipped with the app.
+/// Pack id of the default built-in pack, the one the coach falls back to.
 pub const BUNDLED_PACK_ID: &str = "default";
+/// Built-in packs shipped with the app, in list order. Each id is also its folder name:
+/// `default` is the bundled folder itself, the others are its siblings.
+pub const BUILT_IN_PACKS: &[&str] = &[BUNDLED_PACK_ID, "puck"];
 const META_FILE: &str = "meta.json";
 const MANIFEST_FILE: &str = "manifest.json";
 /// Per-key backups of the previous take, for one level of undo.
@@ -280,11 +283,31 @@ impl PackStore {
         )
     }
 
+    /// Folder of the built-in pack `id`, or None when `id` is not a built-in.
+    fn built_in_dir(&self, id: &str) -> Option<PathBuf> {
+        if id == BUNDLED_PACK_ID {
+            return Some(self.bundled_dir.clone());
+        }
+        if !is_built_in(id) {
+            return None;
+        }
+        Some(self.bundled_dir.parent()?.join(id))
+    }
+
     /// Open the pack a settings reference names.
     pub fn resolve(&self, id: &str) -> anyhow::Result<VoicePack> {
         let id = id.trim();
         if id.is_empty() || id == BUNDLED_PACK_ID {
             return self.bundled();
+        }
+        if is_built_in(id) {
+            let dir = self
+                .built_in_dir(id)
+                .with_context(|| format!("built-in voice pack '{id}' has no folder"))?;
+            if !dir.join(MANIFEST_FILE).is_file() {
+                anyhow::bail!("built-in voice pack '{id}' not found: {}", dir.display());
+            }
+            return VoicePack::load(id.to_string(), PackKind::Bundled, dir);
         }
         let path = Path::new(id);
         if path.is_absolute() {
@@ -314,9 +337,13 @@ impl PackStore {
         })
     }
 
-    /// Bundled pack, then user packs by name, then linked folders that still exist.
+    /// Built-in packs in [`BUILT_IN_PACKS`] order, then user packs by name, then linked
+    /// folders that still exist. A built-in whose folder is missing is left out.
     pub fn list(&self, folders: &[String]) -> Vec<VoicePack> {
-        let mut out: Vec<VoicePack> = self.bundled().into_iter().collect();
+        let mut out: Vec<VoicePack> = BUILT_IN_PACKS
+            .iter()
+            .filter_map(|id| self.resolve(id).ok())
+            .collect();
         let mut user: Vec<VoicePack> = fs::read_dir(&self.user_root)
             .into_iter()
             .flatten()
@@ -371,7 +398,7 @@ impl PackStore {
         let base = slugify(name);
         let mut id = base.clone();
         let mut n = 2;
-        while self.user_root.join(&id).exists() || id == BUNDLED_PACK_ID {
+        while self.user_root.join(&id).exists() || is_built_in(&id) {
             id = format!("{base}-{n}");
             n += 1;
         }
@@ -379,9 +406,14 @@ impl PackStore {
     }
 }
 
+fn is_built_in(id: &str) -> bool {
+    BUILT_IN_PACKS.contains(&id)
+}
+
+/// A user pack id. Built-in ids are taken: a user folder with one of those names is ignored.
 fn is_valid_pack_id(id: &str) -> bool {
     !id.is_empty()
-        && id != BUNDLED_PACK_ID
+        && !is_built_in(id)
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -539,5 +571,63 @@ mod tests {
         let store = store("fallback");
         assert_eq!(store.resolve_or_bundled("gone").kind, PackKind::Bundled);
         assert_eq!(store.resolve_or_bundled("").id, BUNDLED_PACK_ID);
+    }
+
+    /// A store whose bundled folder sits beside a `puck` folder holding a manifest.
+    fn store_with_puck(name: &str) -> PackStore {
+        let store = store(name);
+        let puck = store.bundled_dir.parent().unwrap().join("puck");
+        fs::create_dir_all(&puck).unwrap();
+        write_wav(&puck.join("n7.wav"), 22_050, &[0.1; 100]);
+        fs::write(puck.join(MANIFEST_FILE), r#"{"n7": "n7.wav"}"#).unwrap();
+        fs::write(puck.join(META_FILE), r#"{"name": "Puck"}"#).unwrap();
+        store
+    }
+
+    #[test]
+    fn second_built_in_resolves_read_only_from_the_sibling_folder() {
+        let store = store_with_puck("puck-resolve");
+        let pack = store.resolve("puck").unwrap();
+        assert_eq!(pack.kind, PackKind::Bundled);
+        assert!(pack.read_only());
+        assert_eq!(pack.meta.name, "Puck");
+        assert!(pack.has("n7"));
+        assert_eq!(store.resolve_or_bundled("puck").id, "puck");
+        assert!(store.delete_user_pack("puck").is_err());
+    }
+
+    #[test]
+    fn second_built_in_without_a_manifest_falls_back_to_default() {
+        let store = store("puck-missing");
+        assert!(store.resolve("puck").is_err());
+        assert_eq!(store.resolve_or_bundled("puck").id, BUNDLED_PACK_ID);
+        // A folder without manifest.json is not a built-in pack either.
+        fs::create_dir_all(store.bundled_dir.parent().unwrap().join("puck")).unwrap();
+        assert_eq!(store.resolve_or_bundled("puck").id, BUNDLED_PACK_ID);
+        let listed: Vec<_> = store.list(&[]).into_iter().map(|p| p.id).collect();
+        assert_eq!(listed, ["default"]);
+    }
+
+    #[test]
+    fn built_ins_list_first_and_their_ids_are_taken() {
+        let store = store_with_puck("puck-list");
+        // A user folder that happens to be named after a built-in is ignored.
+        let squatter = store.user_root.join("puck");
+        fs::create_dir_all(&squatter).unwrap();
+        fs::write(squatter.join(META_FILE), r#"{"name": "Aaa"}"#).unwrap();
+        let created = store.create("Puck").unwrap();
+        assert_eq!(created.id, "puck-2");
+        assert_ne!(store.create("Default").unwrap().id, "default");
+
+        let listed: Vec<_> = store.list(&[]).into_iter().map(|p| p.id).collect();
+        assert_eq!(listed, ["default", "puck", "default-2", "puck-2"]);
+        assert!(squatter.join(META_FILE).is_file());
+        assert_eq!(store.resolve("puck").unwrap().kind, PackKind::Bundled);
+
+        let source = store.resolve("puck").unwrap();
+        let copy = crate::pack_io::clone_pack(&store, &source, "puck").unwrap();
+        assert_eq!(copy.kind, PackKind::User);
+        assert_eq!(copy.id, "puck-3");
+        assert!(copy.has("n7"));
     }
 }
