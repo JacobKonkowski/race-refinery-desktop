@@ -43,3 +43,8 @@ docs/.api-out/
 
 # Local planning notes for AI-assisted work (see CLAUDE.md)
 docs/plans/
+
+# Voice prototype generator (tools/voicegen): local env, model cache and generated packs
+tools/voicegen/.venv/
+tools/voicegen/.cache/
+tools/voicegen/out/
