@@ -76,3 +76,8 @@ The Kokoro-82M model and its voices are by hexgrad, released under the Apache Li
 Generated packs are marked `Apache-2.0` in `meta.json`. Kokoro's model card credits CC BY
 training audio only for some Japanese and French voices; none of the English voices used here
 is among them.
+
+Among Kokoro's dependencies, the `espeakng-loader` package (itself MIT) installs a copy of
+espeak-ng 1.52.0 into the local venv. espeak-ng is "GPL version 3 or later" per the espeak-ng
+project's README; the wheel itself declares no licence. It is a dev-time tool only: it is not
+linked into or bundled with the app, and it does not affect the licence of the generated audio.
