@@ -327,6 +327,27 @@ impl LiveService {
         }
     }
 
+    #[cfg(not(windows))]
+    async fn run_session(
+        &self,
+        _app: &AppHandle,
+        _connection: &LiveConnection,
+        cancel: &CancellationToken,
+        _preserve_traffic: bool,
+    ) -> SessionRunResult {
+        // Live iRacing telemetry is Windows-only (iRacing exposes it via Windows
+        // shared memory). `Pitwall::connect()` always errors on other platforms,
+        // so this is never actually reached — it exists only so pitwall-live
+        // compiles on non-Windows dev machines.
+        cancel.cancelled().await;
+        SessionRunResult {
+            had_frames: false,
+            stream_ended: false,
+            track: String::new(),
+        }
+    }
+
+    #[cfg(windows)]
     async fn run_session(
         &self,
         app: &AppHandle,
