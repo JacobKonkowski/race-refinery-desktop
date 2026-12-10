@@ -1,9 +1,3 @@
-//! Analysis-owned domain types.
-//!
-//! An [`AnalyzedLap`] carries only iRacing-native facts plus values computed by
-//! math on those facts (sectors, trace samples, aggregates). There is no
-//! invented lap taxonomy and no heuristic validity flag.
-
 use serde::{Deserialize, Serialize};
 
 pub use race_refinery_telemetry::{RawFrame, SectorBoundary, SessionMeta};
@@ -12,106 +6,97 @@ pub use race_refinery_telemetry::{RawFrame, SectorBoundary, SessionMeta};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TracePoint {
-    pub dist_pct: f64,
-    pub speed: f64,
-    pub throttle: f64,
-    pub brake: f64,
-    pub gear: i32,
-    pub steering: f64,
-    /// `Lat` at this sample. `None` for sessions imported before GPS was kept
-    /// on traces, or from IBTs without the channel — the racing line is then
-    /// unavailable and consumers fall back to lap-distance placement.
-    pub lat: Option<f64>,
-    /// `Lon` at this sample.
-    pub lon: Option<f64>,
-    /// Driver pedal inputs (`ThrottleRaw`, `BrakeRaw`, …). `None` for sessions
-    /// imported before schema v5 or sources without the channel; driver-intent
-    /// consumers then fall back to the applied `throttle` / `brake`.
-    #[serde(default)]
-    pub throttle_raw: Option<f64>,
-    #[serde(default)]
-    pub brake_raw: Option<f64>,
-    /// Applied clutch (`Clutch`).
-    #[serde(default)]
-    pub clutch: Option<f64>,
-    #[serde(default)]
-    pub clutch_raw: Option<f64>,
-    #[serde(default)]
-    pub handbrake_raw: Option<f64>,
-    /// `BrakeABSactive` at any frame folded into this sample. `None` before
-    /// schema v6 or when the IBT lacks the channel.
-    #[serde(default)]
-    pub abs_active: Option<bool>,
-    /// Milliseconds since the lap's first frame (`SessionTime` delta). `None`
-    /// for sessions imported before the time channel was kept; comparisons then
-    /// estimate time from speed.
-    #[serde(default)]
-    pub elapsed_ms: Option<f64>,
-    /// Engine RPM. `None` before schema v7 or when the IBT lacks the channel.
-    #[serde(default)]
-    pub rpm: Option<f64>,
-    /// Lateral / longitudinal acceleration (m/s²) and yaw rate (rad/s).
-    #[serde(default)]
-    pub lat_accel: Option<f64>,
-    #[serde(default)]
-    pub long_accel: Option<f64>,
-    #[serde(default)]
-    pub yaw_rate: Option<f64>,
-}
-
-impl TracePoint {
-    /// Throttle the driver asked for: raw when stored, else applied.
-    pub fn driver_throttle(&self) -> f64 {
-        self.throttle_raw.unwrap_or(self.throttle)
-    }
-
-    /// Brake the driver asked for: raw when stored, else applied.
-    pub fn driver_brake(&self) -> f64 {
-        self.brake_raw.unwrap_or(self.brake)
-    }
-
-    /// Clutch the driver asked for: raw when stored, else applied.
-    pub fn driver_clutch(&self) -> Option<f64> {
-        self.clutch_raw.or(self.clutch)
-    }
+    pub brake: Option<f32>,
+    pub brake_raw: Option<f32>,
+    pub clutch: Option<f32>,
+    pub handbrake: Option<f32>,
+    pub handbrake_raw: Option<f32>,
+    pub push_to_pass: Option<bool>,
+    pub steering_wheel_angle: Option<f32>,
+    pub throttle: Option<f32>,
+    pub throttle_raw: Option<f32>,
+    
+    pub brake_abs_active: Option<bool>,
+    pub brake_abs_cut_pct: Option<f32>,
+    pub energy_battery_to_mgu_k_lap: Option<i8>,
+    
+    pub fuel_level: Option<f32>,
+    pub fuel_use_per_hour: Option<f32>,
+    pub gear: Option<i8>,
+    pub rpm: Option<f32>,
+    pub speed: Option<f32>,
+    pub lf_speed: Option<f32>,
+    pub lf_pressure: Option<f32>,
+    pub lf_temp_l: Option<f32>,
+    pub lf_temp_m: Option<f32>,
+    pub lf_temp_r: Option<f32>,
+    pub lr_speed: Option<f32>,
+    pub lr_pressure: Option<f32>,
+    pub lr_temp_l: Option<f32>,
+    pub lr_temp_m: Option<f32>,
+    pub lr_temp_r: Option<f32>,
+    pub rf_speed: Option<f32>,
+    pub rf_pressure: Option<f32>,
+    pub rf_temp_l: Option<f32>,
+    pub rf_temp_m: Option<f32>,
+    pub rf_temp_r: Option<f32>,
+    pub rr_speed: Option<f32>,
+    pub rr_pressure: Option<f32>,
+    pub rr_temp_l: Option<f32>,
+    pub rr_temp_m: Option<f32>,
+    pub rr_temp_r: Option<f32>,
+    pub velocity_x: Option<f32>,
+    pub velocity_y: Option<f32>,
+    pub velocity_z: Option<f32>,
+    pub vert_accel: Option<f32>,
+    pub yaw: Option<f32>,
+    pub yaw_rate: Option<f32>,
+    
+    pub lat_accel: Option<f32>,
+    pub long_accel: Option<f32>,
+    pub pitch: Option<f32>,
+    pub pitch_rate: Option<f32>,
+    pub player_track_surface: Option<i8>,
+    pub player_track_surface_material: Option<i8>,
+    pub roll: Option<f32>,
+    pub roll_rate: Option<f32>,
 }
 
 /// Frames grouped into a single lap, with the SDK values sampled at the
 /// transition into the following lap.
 #[derive(Debug, Clone)]
 pub struct LapFrames {
-    pub session_num: i32,
-    pub session_type: String,
-    pub iracing_lap: i32,
-    /// 1-based index within this sub-session, assigned after segmentation.
-    pub lap_number: i32,
-    /// `LapLastLapTime` (ms) as published shortly after the lap ended.
-    pub sdk_lap_time_ms: Option<f64>,
-    /// `LapDeltaToBestLap_OK` sampled at that same transition.
-    pub delta_best_ok: Option<bool>,
-    /// `LapDeltaToSessionBestLap_OK` at the transition.
-    pub delta_session_best_ok: Option<bool>,
+    pub air_density: f32,
+    pub air_pressure: f32,
+    pub air_temp: f32,
+    pub alt: f32,
+    pub fog_leve: f32,
+    pub precipitation: f32,
+    pub skies: i8,
+    pub solar_altitude: f32,
+    pub solar_azimuth: f32,
+    pub track_temp_crew: i8,
+    pub track_wetness: i8,
+    pub weather_declared_wet: bool,
+    pub wind_dir: f32,
+    pub wind_vel: f32,
+
     pub frames: Vec<RawFrame>,
 }
 
 /// A fully analyzed lap: SDK facts + computed products. No `valid`/`lap_kind`.
 #[derive(Debug, Clone)]
 pub struct AnalyzedLap {
-    pub session_num: i32,
+    pub session_num: i16,
     pub session_type: String,
-    pub iracing_lap: i32,
-    pub lap_number: i32,
-    /// Official lap time (`LapLastLapTime`); `None` when the sim did not report one
-    /// (e.g. the final, unfinished lap).
+    pub lap_number: i8,
     pub lap_time_ms: Option<f64>,
     pub delta_best_ok: Option<bool>,
     pub delta_session_best_ok: Option<bool>,
-    /// `OnPitRoad` on the first frame of the lap.
     pub on_pit_road_start: bool,
-    /// `OnPitRoad` on the last frame of the lap.
     pub on_pit_road_end: bool,
-    pub lap_dist_pct_min: f32,
-    pub lap_dist_pct_max: f32,
+    pub lap_dist_pct_min: Option<f32>,
+    pub lap_dist_pct_max: Option<f32>,
     pub fuel_start: Option<f64>,
     pub fuel_used: Option<f64>,
     pub avg_speed: Option<f64>,
@@ -119,25 +104,12 @@ pub struct AnalyzedLap {
     pub rf_temp: Option<f64>,
     pub lr_temp: Option<f64>,
     pub rr_temp: Option<f64>,
-    /// Mean tire pressures (kPa) when the IBT carried pressure channels.
     pub lf_pressure: Option<f64>,
     pub rf_pressure: Option<f64>,
     pub lr_pressure: Option<f64>,
     pub rr_pressure: Option<f64>,
-    /// `(sector_num, time_ms)` pairs.
     pub sectors: Vec<(i32, f64)>,
     pub traces: Vec<TracePoint>,
-    /// Sparse distance samples where another car was nearby (not on pit road).
-    pub traffic_events: Vec<TrafficEvent>,
-}
-
-/// A stretch of the lap where traffic was close enough to matter for coaching.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct TrafficEvent {
-    pub dist_pct: f64,
-    /// `"nearby"` — another car within the proximity threshold.
-    pub kind: String,
 }
 
 impl AnalyzedLap {
@@ -150,12 +122,8 @@ impl AnalyzedLap {
             self.lap_time_ms,
             self.delta_best_ok,
             self.delta_session_best_ok,
-            self.lap_dist_pct_max,
+            self.lap_dist_pct_max.unwrap(),
         )
-    }
-
-    pub fn is_phantom(&self) -> bool {
-        super::cleanup::is_phantom_lap(self.iracing_lap, self.lap_dist_pct_max)
     }
 }
 

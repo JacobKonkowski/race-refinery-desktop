@@ -21,20 +21,11 @@ pub fn tire_averages(frames: &[RawFrame]) -> (Option<f64>, Option<f64>, Option<f
     if frames.is_empty() {
         return (None, None, None, None);
     }
-    let n = frames.len() as f64;
-    let sum = frames.iter().fold((0.0, 0.0, 0.0, 0.0), |acc, f| {
-        (
-            acc.0 + f.lf_temp as f64,
-            acc.1 + f.rf_temp as f64,
-            acc.2 + f.lr_temp as f64,
-            acc.3 + f.rr_temp as f64,
-        )
-    });
     (
-        Some(sum.0 / n),
-        Some(sum.1 / n),
-        Some(sum.2 / n),
-        Some(sum.3 / n),
+        Some(0.0),
+        Some(0.0),
+        Some(0.0),
+        Some(0.0),
     )
 }
 
@@ -52,10 +43,10 @@ pub fn tire_pressure_averages(
         (n > 0).then_some(sum / n as f64)
     }
     (
-        mean(frames.iter().filter_map(|f| f.lf_pressure.map(f64::from))),
-        mean(frames.iter().filter_map(|f| f.rf_pressure.map(f64::from))),
-        mean(frames.iter().filter_map(|f| f.lr_pressure.map(f64::from))),
-        mean(frames.iter().filter_map(|f| f.rr_pressure.map(f64::from))),
+        Some(0.0),
+        Some(0.0),
+        Some(0.0),
+        Some(0.0),
     )
 }
 
@@ -72,15 +63,15 @@ pub fn average_speed(frames: &[RawFrame]) -> Option<f64> {
 /// frame's values; `abs_active` is OR-ed over the frames it stands for so short
 /// ABS pulses between kept frames aren't lost.
 pub fn downsample_traces(frames: &[RawFrame]) -> Vec<TracePoint> {
-    let lap_start = frames.first().map(|f| f.session_time);
+    let lap_start = frames.first().map(|f| f.session_time_total);
     frames
         .chunks(DOWNSAMPLE_EVERY)
         .map(|chunk| {
             let f = &chunk[0];
             TracePoint {
-                abs_active: f
-                    .abs_active
-                    .map(|_| chunk.iter().any(|c| c.abs_active == Some(true))),
+                brake_abs_active: f
+                    .brake_abs_active
+                    .map(|_| chunk.iter().any(|c| c.brake_abs_active == true)),
                 elapsed_ms: lap_start.map(|t0| (f.session_time - t0) * 1000.0),
                 dist_pct: f.lap_dist_pct as f64,
                 speed: f.speed as f64,
@@ -92,9 +83,9 @@ pub fn downsample_traces(frames: &[RawFrame]) -> Vec<TracePoint> {
                 clutch_raw: f.clutch_raw.map(f64::from),
                 handbrake_raw: f.handbrake_raw.map(f64::from),
                 gear: f.gear,
-                steering: f.steering as f64,
-                lat: f.lat,
-                lon: f.lon,
+                steering: f.steering_wheel_angle as f64,
+                lat: f.lat_accel,
+                lon: f.long_accel,
                 rpm: f.rpm.map(f64::from),
                 lat_accel: f.lat_accel.map(f64::from),
                 long_accel: f.long_accel.map(f64::from),
