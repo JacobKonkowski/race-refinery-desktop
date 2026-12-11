@@ -68,6 +68,21 @@ for that pack, the run lists them and stops before deleting anything; `--force` 
 pack anyway and removes its entry from `review.json`. A take copied over by hand, outside the
 page, is not recorded there and is lost.
 
+### Only what a pack lacks
+
+```powershell
+uv run generate.py --voice af_heart --missing
+```
+
+Adds to an existing pack only the phrase keys it has no `{key}.wav` for, such as a key newly
+added to `phrases.txt`. For each it generates three seeds of the prompt (and three with a full
+stop added when the prompt has none), whatever the section, keeps the take nearest the length
+of the bundled default clip (or the median when the bundled pack has none), writes the others
+to `takes/`, adds the key to `manifest.json` and merges it into `chosen` in
+`takes/summary.json`. It deletes nothing and rewrites no existing clip or take, and it leaves
+`out/review.json` alone, so review work on the pack stays. The pack folder must exist; with
+nothing missing it says so and stops.
+
 ## Listen
 
 ### Review page
@@ -91,8 +106,9 @@ Python standard library.
   **Restore** puts the original back. Swapping or restoring clears that clip's verdict, since
   it was for the old audio. Spare takes are never deleted or renamed. The bundled pack is
   read-only.
-- **Chains**: the Voice Studio presets and three number tests (a lap time with "oh", a gap
-  under a second, a count to ten), played back to back with no gap added. The coach's own
+- **Chains**: the Voice Studio presets, two more live lines (a lap against the previous lap,
+  and the lap-end fuel status) and three number tests (a lap time with "oh", a gap under a
+  second, a count to ten), played back to back with no gap added. The coach's own
   timing may differ, so Voice Studio stays the final check.
 
 Keys: arrow keys move and play, `Space` replays, `G` good, `B` bad, `N` note, `U` clears the
@@ -126,7 +142,7 @@ the script: `default` (Heart) comes from `out/proto-kokoro-af-heart/` and `puck`
 It refuses, writes nothing and lists every problem unless:
 
 - every phrase key has a clip verdict of good in `out/review.json`;
-- all ten review chains have a verdict of good, and no other chain verdict for the pack is bad;
+- all twelve review chains have a verdict of good, and no other chain verdict for the pack is bad;
 - every `{key}.wav` exists and is 22,050 Hz, mono, 16-bit PCM;
 - the target folder holds only `*.wav`, `manifest.json` and `meta.json` (anything else, such as
   a subfolder, has to be removed by hand).
@@ -137,7 +153,8 @@ author "Generated with Kokoro-82M (hexgrad)", licence Apache-2.0). Nothing from 
 nothing else in the pack folder, is copied. `out/` is only read.
 
 Commit the changed folder: the exported pack is what ships. A new phrase key needs a clip in
-each built-in pack, so both have to be exported again.
+each built-in pack: run `generate.py --missing` for both voices, mark the new clip (and any
+chain that uses it) on the review page, and export both again.
 
 ## License and credit
 

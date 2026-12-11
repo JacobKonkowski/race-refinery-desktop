@@ -78,9 +78,9 @@ pub fn push_seconds(units: &mut Vec<SpeechUnit>, seconds: f64) {
     }
 }
 
-/// Tenths under a second, seconds above, then faster / slower. Never says
-/// "0 tenths": anything under a tenth rounds up to one.
-pub fn push_delta(units: &mut Vec<SpeechUnit>, delta_ms: f64) {
+/// The size of a delta without its direction: tenths under a second, seconds
+/// above. Never says "0 tenths": anything under a tenth rounds up to one.
+pub fn push_delta_amount(units: &mut Vec<SpeechUnit>, delta_ms: f64) {
     let tenths = (delta_ms.abs() / 100.0).round().max(1.0) as u32;
     if tenths < 10 {
         push_uint(units, tenths);
@@ -88,6 +88,11 @@ pub fn push_delta(units: &mut Vec<SpeechUnit>, delta_ms: f64) {
     } else {
         push_seconds(units, delta_ms / 1000.0);
     }
+}
+
+/// The size of a delta, then faster / slower.
+pub fn push_delta(units: &mut Vec<SpeechUnit>, delta_ms: f64) {
+    push_delta_amount(units, delta_ms);
     clip(units, if delta_ms > 0.0 { "slower" } else { "faster" });
 }
 
@@ -120,12 +125,20 @@ pub fn push_laps_of_fuel(units: &mut Vec<SpeechUnit>, laps_left: f32) {
     clip(units, "of_fuel");
 }
 
-/// "Fuel 12 liters, about 6 laps of fuel" (the range only when it is known).
+/// "Fuel 12 liters, about 6 laps" (the range only when it is known; "pit this
+/// lap or next" when nearly dry). The leading `fuel` already names the subject,
+/// so the range drops "of fuel".
 pub fn push_fuel_status(units: &mut Vec<SpeechUnit>, liters: f32, laps_left: Option<f32>) {
     clip(units, "fuel");
     push_liters(units, liters);
-    if let Some(laps) = laps_left {
-        push_laps_of_fuel(units, laps);
+    match laps_left {
+        Some(laps) if laps <= 1.5 => clip(units, "fuel_pit_this_lap"),
+        Some(laps) => {
+            clip(units, "about");
+            push_uint(units, laps.round() as u32);
+            clip(units, "laps");
+        }
+        None => {}
     }
 }
 
@@ -168,6 +181,8 @@ pub fn clip_label(key: &str) -> Option<&'static str> {
         "out_lap" => "out lap.",
         "versus_previous_lap" => "versus previous lap.",
         "off_session_best" => "off session best.",
+        "pace_off_pb_intro" => "off best pace.",
+        "off_best_sector" => "off best sector.",
         "fuel" => "fuel",
         "liter" => "liter",
         "liters" => "liters",
@@ -269,6 +284,16 @@ mod tests {
     }
 
     #[test]
+    fn delta_amount_has_no_direction() {
+        assert_eq!(keys(|u| push_delta_amount(u, 300.0)), ["n3", "tenths"]);
+        assert_eq!(keys(|u| push_delta_amount(u, -40.0)), ["n1", "tenth"]);
+        assert_eq!(
+            keys(|u| push_delta_amount(u, 1_240.0)),
+            ["n1", "point", "n2", "seconds"]
+        );
+    }
+
+    #[test]
     fn delta_switches_to_seconds() {
         assert_eq!(keys(|u| push_delta(u, 960.0)), ["n1", "second", "slower"]);
         assert_eq!(
@@ -297,7 +322,11 @@ mod tests {
     fn fuel_uses_whole_numbers() {
         assert_eq!(
             keys(|u| push_fuel_status(u, 12.4, Some(5.6))),
-            ["fuel", "n12", "liters", "about", "n6", "laps", "of_fuel"]
+            ["fuel", "n12", "liters", "about", "n6", "laps"]
+        );
+        assert_eq!(
+            keys(|u| push_laps_of_fuel(u, 5.6)),
+            ["about", "n6", "laps", "of_fuel"]
         );
         assert_eq!(
             keys(|u| push_fuel_status(u, 1.2, Some(1.1))),
@@ -346,11 +375,18 @@ mod tests {
         }
         for d in [-60.0, 60.0, 350.0, -1_440.0, 960.0] {
             push_delta(&mut units, d);
+            push_delta_amount(&mut units, d);
+            crate::engine::helpers::push_versus_previous_lap(&mut units, d);
+        }
+        for d in [0.0, 30.0, 350.0, 1_240.0] {
+            crate::engine::helpers::push_off_best(&mut units, d, "pace_off_pb_intro");
+            crate::engine::helpers::push_off_best(&mut units, d, "off_best_sector");
         }
         push_seconds(&mut units, 1.0);
         push_position(&mut units, 3);
         push_fuel_status(&mut units, 1.0, Some(1.0));
         push_fuel_status(&mut units, 12.0, Some(6.0));
+        push_laps_of_fuel(&mut units, 6.0);
         push_laps_short(&mut units, 1);
         push_laps_short(&mut units, 3);
         push_incidents(&mut units, 16, Some(17));

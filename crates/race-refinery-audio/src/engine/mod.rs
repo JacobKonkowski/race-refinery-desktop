@@ -1,7 +1,7 @@
 mod candidate;
 mod context;
 pub mod flags;
-mod helpers;
+pub(crate) mod helpers;
 mod rule;
 pub mod rules;
 
@@ -223,22 +223,6 @@ mod tests {
     }
 
     #[test]
-    fn qual_lap_plan_has_session_delta() {
-        let mut engine = RaceEngine::new();
-        engine.poll(&base_snapshot(), &settings());
-
-        let mut snap = base_snapshot();
-        snap.session_type = "Qualifying".into();
-        snap.lap = 2;
-        snap.last_lap_valid = true;
-        snap.last_lap_ms = Some(92_000.0);
-        snap.delta_to_session_best_ms = Some(400.0);
-        engine.poll(&snap, &settings());
-        let plan = engine.poll(&snap, &settings()).unwrap();
-        assert!(plan.1.display_text().contains("session best"));
-    }
-
-    #[test]
     fn pack_clear_after_car_left() {
         let mut engine = RaceEngine::new();
         let s = settings();
@@ -314,11 +298,309 @@ mod tests {
         assert!(engine.poll(&snap, &s).is_none());
     }
 
-    #[test]
-    fn pace_matching_best_on_small_delta() {
-        use super::super::speech::SpeechUnit;
+    // --- Lap and sector callouts ---------------------------------------------
+
+    /// Polls until the engine speaks (it may first hold a tick), returning the
+    /// clip keys of what it said.
+    fn speak(engine: &mut RaceEngine, snap: &LiveSnapshot, s: &AppSettings) -> Vec<String> {
+        for _ in 0..4 {
+            if let Some((_, plan)) = engine.poll(snap, s) {
+                let keys = plan.clip_keys();
+                assert_deltas_are_labelled(&keys);
+                return keys;
+            }
+        }
+        panic!("nothing spoken");
+    }
+
+    /// `pace_off_pb_intro` and `off_best_sector` only ever follow a number.
+    fn assert_deltas_are_labelled(keys: &[String]) {
+        for (i, key) in keys.iter().enumerate() {
+            if key == "pace_off_pb_intro" || key == "off_best_sector" {
+                let before = i.checked_sub(1).map(|j| keys[j].as_str());
+                assert!(
+                    matches!(before, Some("tenth" | "tenths" | "second" | "seconds")),
+                    "{key} not after a number: {keys:?}"
+                );
+            }
+        }
+    }
+
+    fn keys_of(build: impl FnOnce(&mut Vec<super::super::speech::SpeechUnit>)) -> Vec<String> {
         let mut units = Vec::new();
-        super::helpers::push_pace_delta_units(&mut units, 30.0);
-        assert!(matches!(&units[0], SpeechUnit::Clip(k) if k == "pace_matching_best"));
+        build(&mut units);
+        SpeechPlan::sequence(units).clip_keys()
+    }
+
+    fn lap_line(lap: i32, ms: f64, rest: &[&str]) -> Vec<String> {
+        let mut keys = keys_of(|u| {
+            u.push(super::super::speech::SpeechUnit::Clip("lap".into()));
+            super::super::phrasing::push_lap_time_callout(u, lap, ms);
+        });
+        keys.extend(rest.iter().map(|k| k.to_string()));
+        keys
+    }
+
+    fn sector_line(num: i32, ms: f64, rest: &[&str]) -> Vec<String> {
+        let mut keys = keys_of(|u| {
+            u.push(super::super::speech::SpeechUnit::Clip("sector".into()));
+            super::super::phrasing::push_sector_time_callout(u, num, ms);
+        });
+        keys.extend(rest.iter().map(|k| k.to_string()));
+        keys
+    }
+
+    /// Engine past its intro, with a snapshot ready for laps.
+    fn engine_on_track(session_type: &str) -> (RaceEngine, LiveSnapshot) {
+        let mut engine = RaceEngine::new();
+        let mut snap = base_snapshot();
+        snap.session_type = session_type.into();
+        speak(&mut engine, &snap, &settings());
+        (engine, snap)
+    }
+
+    /// Crosses the line finishing lap `snap.lap` in `ms`; returns what is said.
+    fn finish_lap(
+        engine: &mut RaceEngine,
+        snap: &mut LiveSnapshot,
+        ms: f64,
+        valid: bool,
+    ) -> Vec<String> {
+        snap.lap += 1;
+        snap.last_lap_ms = Some(ms);
+        snap.last_lap_valid = valid;
+        snap.sectors.clear();
+        speak(engine, snap, &settings())
+    }
+
+    #[test]
+    fn first_timed_lap_has_no_comparison() {
+        let (mut e, mut snap) = engine_on_track("Race");
+        assert_eq!(
+            finish_lap(&mut e, &mut snap, 90_000.0, true),
+            lap_line(1, 90_000.0, &[])
+        );
+    }
+
+    #[test]
+    fn personal_best_lap() {
+        let (mut e, mut snap) = engine_on_track("Race");
+        finish_lap(&mut e, &mut snap, 90_000.0, true);
+        assert_eq!(
+            finish_lap(&mut e, &mut snap, 89_500.0, true),
+            lap_line(2, 89_500.0, &["pb_new"])
+        );
+    }
+
+    #[test]
+    fn lap_before_was_the_best_gives_no_previous_lap_line() {
+        let (mut e, mut snap) = engine_on_track("Race");
+        finish_lap(&mut e, &mut snap, 90_000.0, true);
+        finish_lap(&mut e, &mut snap, 89_500.0, true);
+        assert_eq!(
+            finish_lap(&mut e, &mut snap, 89_800.0, true),
+            lap_line(3, 89_800.0, &["n3", "tenths", "pace_off_pb_intro"])
+        );
+    }
+
+    #[test]
+    fn lap_slower_than_best_and_than_the_lap_before() {
+        let (mut e, mut snap) = engine_on_track("Race");
+        finish_lap(&mut e, &mut snap, 89_500.0, true);
+        finish_lap(&mut e, &mut snap, 89_800.0, true);
+        assert_eq!(
+            finish_lap(&mut e, &mut snap, 89_900.0, true),
+            lap_line(
+                3,
+                89_900.0,
+                &[
+                    "n4",
+                    "tenths",
+                    "pace_off_pb_intro",
+                    "n1",
+                    "tenth",
+                    "slower",
+                    "versus_previous_lap"
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn lap_off_best_but_faster_than_the_lap_before() {
+        let (mut e, mut snap) = engine_on_track("Race");
+        finish_lap(&mut e, &mut snap, 89_500.0, true);
+        finish_lap(&mut e, &mut snap, 91_100.0, true);
+        assert_eq!(
+            finish_lap(&mut e, &mut snap, 90_000.0, true),
+            lap_line(
+                3,
+                90_000.0,
+                &[
+                    "n5",
+                    "tenths",
+                    "pace_off_pb_intro",
+                    "n1",
+                    "point",
+                    "n1",
+                    "seconds",
+                    "faster",
+                    "versus_previous_lap"
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn previous_lap_line_needs_more_than_80_ms() {
+        let (mut e, mut snap) = engine_on_track("Race");
+        finish_lap(&mut e, &mut snap, 89_500.0, true);
+        finish_lap(&mut e, &mut snap, 90_000.0, true);
+        assert_eq!(
+            finish_lap(&mut e, &mut snap, 90_050.0, true),
+            lap_line(3, 90_050.0, &["n6", "tenths", "pace_off_pb_intro"])
+        );
+    }
+
+    #[test]
+    fn lap_after_an_invalid_lap_has_no_previous_lap_line() {
+        let (mut e, mut snap) = engine_on_track("Race");
+        finish_lap(&mut e, &mut snap, 89_500.0, true);
+        finish_lap(&mut e, &mut snap, 90_500.0, true);
+        let invalid = finish_lap(&mut e, &mut snap, 95_000.0, false);
+        assert_eq!(invalid.first().map(String::as_str), Some("lap_invalid"));
+        assert_eq!(
+            finish_lap(&mut e, &mut snap, 90_000.0, true),
+            lap_line(4, 90_000.0, &["n5", "tenths", "pace_off_pb_intro"])
+        );
+    }
+
+    #[test]
+    fn near_equal_lap_is_matching_best() {
+        let (mut e, mut snap) = engine_on_track("Race");
+        finish_lap(&mut e, &mut snap, 89_500.0, true);
+        assert_eq!(
+            finish_lap(&mut e, &mut snap, 89_530.0, true),
+            lap_line(2, 89_530.0, &["pace_matching_best"])
+        );
+    }
+
+    #[test]
+    fn qualifying_lap_has_no_session_best_delta() {
+        let (mut e, mut snap) = engine_on_track("Qualifying");
+        snap.delta_to_session_best_ms = Some(400.0);
+        snap.delta_to_last_ms = Some(-900.0);
+        finish_lap(&mut e, &mut snap, 89_500.0, true);
+        let keys = finish_lap(&mut e, &mut snap, 89_900.0, true);
+        assert_eq!(
+            keys,
+            lap_line(2, 89_900.0, &["n4", "tenths", "pace_off_pb_intro"])
+        );
+        assert!(!keys.iter().any(|k| k == "off_session_best"));
+    }
+
+    #[test]
+    fn verbose_practice_lap_has_no_session_best_delta() {
+        let mut s = settings();
+        s.audio_coach_chatter_level = race_refinery_settings::ChatterLevel::Verbose;
+        let mut e = RaceEngine::new();
+        let mut snap = base_snapshot();
+        snap.session_type = "Practice".into();
+        snap.delta_to_session_best_ms = Some(400.0);
+        speak(&mut e, &snap, &s);
+        for (lap, ms) in [(2, 89_500.0), (3, 89_900.0)] {
+            snap.lap = lap;
+            snap.last_lap_ms = Some(ms);
+            snap.last_lap_valid = true;
+            let keys = speak(&mut e, &snap, &s);
+            assert!(!keys.iter().any(|k| k == "off_session_best"), "{keys:?}");
+        }
+    }
+
+    /// Completes sector 1 on lap `lap` in `ms` (after a tick with it not yet done).
+    fn finish_sector(
+        engine: &mut RaceEngine,
+        snap: &mut LiveSnapshot,
+        lap: i32,
+        ms: f64,
+    ) -> Vec<String> {
+        snap.lap = lap;
+        snap.sectors = vec![Default::default()];
+        snap.sectors[0].sector_num = 1;
+        engine.poll(snap, &settings());
+        snap.sectors[0].time_ms = Some(ms);
+        snap.sectors[0].completed = true;
+        speak(engine, snap, &settings())
+    }
+
+    #[test]
+    fn sector_callouts_compare_with_the_best_sector_only() {
+        let (mut e, mut snap) = engine_on_track("Practice");
+        // Ignored on all but the running-lap line.
+        snap.delta_to_session_best_ms = Some(500.0);
+        snap.delta_to_best_ms = Some(300.0);
+        snap.lap_dist_pct = 0.3;
+
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 2, 31_420.0),
+            sector_line(1, 31_420.0, &[])
+        );
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 3, 31_000.0),
+            sector_line(1, 31_000.0, &["pb_sector"])
+        );
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 4, 31_030.0),
+            sector_line(1, 31_030.0, &["pace_matching_best"])
+        );
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 5, 31_200.0),
+            sector_line(1, 31_200.0, &["n2", "tenths", "off_best_sector"])
+        );
+    }
+
+    #[test]
+    fn sector_says_on_pb_pace_only_when_the_lap_is_up_and_the_sector_was_not_slower() {
+        let (mut e, mut snap) = engine_on_track("Race");
+        snap.delta_to_best_ms = Some(-200.0);
+        snap.lap_dist_pct = 0.3;
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 2, 31_000.0),
+            sector_line(1, 31_000.0, &["pace_on_pb"])
+        );
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 3, 30_800.0),
+            sector_line(1, 30_800.0, &["pb_sector", "pace_on_pb"])
+        );
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 4, 31_300.0),
+            sector_line(1, 31_300.0, &["n5", "tenths", "off_best_sector"])
+        );
+        snap.delta_to_best_ms = Some(-50.0);
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 5, 30_700.0),
+            sector_line(1, 30_700.0, &["pb_sector"])
+        );
+    }
+
+    /// Over many lap and sector times, an off-best clip only ever follows a
+    /// number (`speak` checks every plan).
+    #[test]
+    fn off_best_clips_are_only_suffixes() {
+        let (mut e, mut snap) = engine_on_track("Qualifying");
+        snap.delta_to_session_best_ms = Some(700.0);
+        snap.lap_dist_pct = 0.5;
+        for (i, ms) in [
+            90_000.0, 91_200.0, 89_800.0, 90_400.0, 90_420.0, 93_000.0, 89_000.0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            snap.delta_to_best_ms = Some(if i % 2 == 0 { 250.0 } else { -250.0 });
+            let keys = finish_lap(&mut e, &mut snap, ms, true);
+            assert!(!keys.iter().any(|k| k == "off_session_best"));
+            let lap = snap.lap;
+            finish_sector(&mut e, &mut snap, lap, ms / 3.0);
+        }
     }
 }
