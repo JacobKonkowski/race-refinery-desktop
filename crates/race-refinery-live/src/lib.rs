@@ -22,7 +22,7 @@ use parking_lot::Mutex;
 use pitwall::{LiveConnection, Pitwall, SessionInfo, UpdateRate};
 use tauri::{AppHandle, Emitter};
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use race_refinery_telemetry::SectorBoundary;
 
@@ -346,6 +346,7 @@ impl LiveService {
         let mut latest_car_idx: Option<CarIdxFrame> = None;
         let mut tracked_lap = 0;
         let mut current_lap_in_traffic = false;
+        let mut seen_last_lap_ms: Option<f64> = None;
 
         if !preserve_traffic {
             self.traffic_laps.lock().clear();
@@ -422,6 +423,11 @@ impl LiveService {
                             let mut snap = tracker.snapshot_from_frame(&f, bounds);
                             if let Some(car_idx) = &latest_car_idx {
                                 merge_car_idx(&mut snap, &tracker, car_idx);
+                                check_sector_sum(
+                                    &mut tracker,
+                                    &mut seen_last_lap_ms,
+                                    snap.last_lap_ms,
+                                );
                             }
 
                             if snap.pack_state.is_traffic() {
@@ -492,6 +498,42 @@ fn log_sector_bounds_if_changed(
     *prev = bounds.to_vec();
 }
 
+/// Above this, a lap's sectors and iRacing's lap time disagree enough to warn.
+const SECTOR_SUM_WARN_MS: f64 = 10.0;
+
+/// When iRacing's last lap time changes, compares it in the log with the sum of
+/// the sectors of the lap that just ended (when every sector was recorded).
+/// Returns the difference, sectors minus lap, when there was one to compare.
+fn check_sector_sum(
+    tracker: &mut LiveTracker,
+    seen_last_lap_ms: &mut Option<f64>,
+    last_lap_ms: Option<f64>,
+) -> Option<f64> {
+    if last_lap_ms == *seen_last_lap_ms {
+        return None;
+    }
+    *seen_last_lap_ms = last_lap_ms;
+    let sum = tracker.take_finished_sector_sum()?;
+    let lap_ms = last_lap_ms?;
+    let diff = sum - lap_ms;
+    if diff.abs() > SECTOR_SUM_WARN_MS {
+        warn!(
+            sector_sum_ms = sum,
+            lap_ms,
+            diff_ms = diff,
+            "sectors do not add up to the lap time"
+        );
+    } else {
+        debug!(
+            sector_sum_ms = sum,
+            lap_ms,
+            diff_ms = diff,
+            "sectors add up to the lap time"
+        );
+    }
+    Some(diff)
+}
+
 fn merge_car_idx(snap: &mut LiveSnapshot, tracker: &LiveTracker, frame: &CarIdxFrame) {
     let player_car_idx = if tracker.player_car_idx() >= 0 {
         tracker.player_car_idx()
@@ -541,5 +583,44 @@ fn merge_car_idx(snap: &mut LiveSnapshot, tracker: &LiveTracker, frame: &CarIdxF
             tracker.last_finished_completed(),
             frame.completed_lap_ok(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sector_sum_is_compared_once_when_the_lap_time_changes() {
+        let mut tracker = LiveTracker::new();
+        let mut seen = Some(90_000.0);
+        tracker.set_finished_sector_sum(Some(89_504.0));
+        // The lap time has not changed yet: nothing to compare.
+        assert_eq!(
+            check_sector_sum(&mut tracker, &mut seen, Some(90_000.0)),
+            None
+        );
+        assert_eq!(
+            check_sector_sum(&mut tracker, &mut seen, Some(89_500.0)),
+            Some(4.0)
+        );
+        // Used once.
+        assert_eq!(
+            check_sector_sum(&mut tracker, &mut seen, Some(89_400.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn no_sector_sum_or_no_lap_time_compares_nothing() {
+        let mut tracker = LiveTracker::new();
+        let mut seen = None;
+        assert_eq!(
+            check_sector_sum(&mut tracker, &mut seen, Some(89_500.0)),
+            None
+        );
+        tracker.set_finished_sector_sum(Some(89_504.0));
+        assert_eq!(check_sector_sum(&mut tracker, &mut seen, None), None);
+        assert_eq!(tracker.take_finished_sector_sum(), None);
     }
 }
