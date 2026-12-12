@@ -452,13 +452,75 @@ mod tests {
     }
 
     #[test]
-    fn previous_lap_line_needs_more_than_80_ms() {
+    fn previous_lap_line_needs_50_ms() {
+        let (mut e, mut snap) = engine_on_track("Race");
+        finish_lap(&mut e, &mut snap, 89_500.0, true);
+        finish_lap(&mut e, &mut snap, 90_000.0, true);
+        assert_eq!(
+            finish_lap(&mut e, &mut snap, 90_049.0, true),
+            lap_line(3, 90_049.0, &["n5", "tenths", "pace_off_pb_intro"])
+        );
+
         let (mut e, mut snap) = engine_on_track("Race");
         finish_lap(&mut e, &mut snap, 89_500.0, true);
         finish_lap(&mut e, &mut snap, 90_000.0, true);
         assert_eq!(
             finish_lap(&mut e, &mut snap, 90_050.0, true),
-            lap_line(3, 90_050.0, &["n6", "tenths", "pace_off_pb_intro"])
+            lap_line(
+                3,
+                90_050.0,
+                &[
+                    "n6",
+                    "tenths",
+                    "pace_off_pb_intro",
+                    "n1",
+                    "tenth",
+                    "slower",
+                    "versus_previous_lap"
+                ]
+            )
+        );
+    }
+
+    /// What is said for a lap `delta` ms off a best of 89.5 s. An invalid lap
+    /// comes between, since the coach spots a lap by the lap time changing; it
+    /// leaves the best as it was and adds no previous-lap line.
+    fn lap_against_best(delta: f64) -> Vec<String> {
+        let (mut e, mut snap) = engine_on_track("Race");
+        finish_lap(&mut e, &mut snap, 89_500.0, true);
+        finish_lap(&mut e, &mut snap, 95_000.0, false);
+        finish_lap(&mut e, &mut snap, 89_500.0 + delta, true)
+    }
+
+    #[test]
+    fn lap_window_edges() {
+        assert_eq!(lap_against_best(-1.0), lap_line(3, 89_499.0, &["pb_new"]));
+        assert_eq!(
+            lap_against_best(0.0),
+            lap_line(3, 89_500.0, &["pace_matching_best"])
+        );
+        assert_eq!(
+            lap_against_best(49.0),
+            lap_line(3, 89_549.0, &["pace_matching_best"])
+        );
+        assert_eq!(
+            lap_against_best(50.0),
+            lap_line(3, 89_550.0, &["n1", "tenth", "pace_off_pb_intro"])
+        );
+    }
+
+    #[test]
+    fn a_lap_1_ms_faster_is_the_new_best() {
+        let (mut e, mut snap) = engine_on_track("Race");
+        finish_lap(&mut e, &mut snap, 89_500.0, true);
+        assert_eq!(
+            finish_lap(&mut e, &mut snap, 89_499.0, true),
+            lap_line(2, 89_499.0, &["pb_new"])
+        );
+        finish_lap(&mut e, &mut snap, 95_000.0, false);
+        assert_eq!(
+            finish_lap(&mut e, &mut snap, 89_499.0, true),
+            lap_line(4, 89_499.0, &["pace_matching_best"])
         );
     }
 
@@ -576,10 +638,114 @@ mod tests {
             finish_sector(&mut e, &mut snap, 4, 31_300.0),
             sector_line(1, 31_300.0, &["n5", "tenths", "off_best_sector"])
         );
-        snap.delta_to_best_ms = Some(-50.0);
+        snap.delta_to_best_ms = Some(-49.0);
         assert_eq!(
             finish_sector(&mut e, &mut snap, 5, 30_700.0),
             sector_line(1, 30_700.0, &["pb_sector"])
+        );
+        snap.delta_to_best_ms = Some(-50.0);
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 6, 30_600.0),
+            sector_line(1, 30_600.0, &["pb_sector", "pace_on_pb"])
+        );
+    }
+
+    /// What is said for sector 1 `delta` ms off a best of 31 s.
+    fn sector_against_best(delta: f64) -> Vec<String> {
+        let (mut e, mut snap) = engine_on_track("Practice");
+        snap.lap_dist_pct = 0.3;
+        finish_sector(&mut e, &mut snap, 2, 31_000.0);
+        finish_sector(&mut e, &mut snap, 3, 31_000.0 + delta)
+    }
+
+    #[test]
+    fn sector_window_edges() {
+        assert_eq!(
+            sector_against_best(-1.0),
+            sector_line(1, 30_999.0, &["pb_sector"])
+        );
+        assert_eq!(
+            sector_against_best(0.0),
+            sector_line(1, 31_000.0, &["pace_matching_best"])
+        );
+        assert_eq!(
+            sector_against_best(49.0),
+            sector_line(1, 31_049.0, &["pace_matching_best"])
+        );
+        assert_eq!(
+            sector_against_best(50.0),
+            sector_line(1, 31_050.0, &["n1", "tenth", "off_best_sector"])
+        );
+    }
+
+    #[test]
+    fn a_sector_1_ms_faster_is_the_new_best() {
+        let (mut e, mut snap) = engine_on_track("Practice");
+        snap.lap_dist_pct = 0.3;
+        finish_sector(&mut e, &mut snap, 2, 31_000.0);
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 3, 30_999.0),
+            sector_line(1, 30_999.0, &["pb_sector"])
+        );
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 4, 30_999.0),
+            sector_line(1, 30_999.0, &["pace_matching_best"])
+        );
+    }
+
+    #[test]
+    fn on_pb_pace_only_after_a_new_best_or_a_first_pass() {
+        let (mut e, mut snap) = engine_on_track("Race");
+        snap.delta_to_best_ms = Some(-300.0);
+        snap.lap_dist_pct = 0.3;
+        // First pass, lap up.
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 2, 31_000.0),
+            sector_line(1, 31_000.0, &["pace_on_pb"])
+        );
+        // Matching, lap up: not said.
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 3, 31_020.0),
+            sector_line(1, 31_020.0, &["pace_matching_best"])
+        );
+        // First pass with the lap only 49 ms up: not said.
+        let (mut e, mut snap) = engine_on_track("Race");
+        snap.delta_to_best_ms = Some(-49.0);
+        snap.lap_dist_pct = 0.3;
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 2, 31_000.0),
+            sector_line(1, 31_000.0, &[])
+        );
+    }
+
+    /// The best sector moves when the sector is driven, even if its callout
+    /// never wins a tick (here the car is on pit road, so it is held back
+    /// until the sector is driven again).
+    #[test]
+    fn best_sector_moves_when_driven_not_when_spoken() {
+        let (mut e, mut snap) = engine_on_track("Practice");
+        snap.lap_dist_pct = 0.3;
+        finish_sector(&mut e, &mut snap, 2, 31_000.0);
+
+        snap.lap = 3;
+        snap.sectors = vec![Default::default()];
+        snap.sectors[0].sector_num = 1;
+        e.poll(&snap, &settings());
+        snap.on_pit_road = true;
+        snap.sectors[0].time_ms = Some(30_800.0);
+        snap.sectors[0].completed = true;
+        for _ in 0..8 {
+            assert!(e.poll(&snap, &settings()).is_none());
+        }
+        snap.on_pit_road = false;
+
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 4, 30_800.0),
+            sector_line(1, 30_800.0, &["pace_matching_best"])
+        );
+        assert_eq!(
+            finish_sector(&mut e, &mut snap, 5, 31_000.0),
+            sector_line(1, 31_000.0, &["n2", "tenths", "off_best_sector"])
         );
     }
 

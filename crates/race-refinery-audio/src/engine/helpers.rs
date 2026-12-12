@@ -12,12 +12,19 @@ pub fn pack_clear_clip(prev_pack: PackState) -> &'static str {
     }
 }
 
+/// The smallest difference the coach can say ("1 tenth"), and the one window
+/// for every lap and sector comparison: a time below its best is a new best,
+/// up to this much slower is "Matching your best", and from here on the
+/// difference is spoken. Also the least the running lap must be up for
+/// "On personal best pace", and laps must differ by for the previous-lap line.
+pub const PACE_WINDOW_MS: f64 = 50.0;
+
 /// How far off a best: "3 tenths" + `suffix_clip` ("off best pace", "off best
-/// sector"), which already says the direction. Under 50 ms either way is
-/// "Matching your best". Callers pass only a slower or near-zero delta; a
-/// faster one is a new best and has its own clip.
+/// sector"), which already says the direction. Under [`PACE_WINDOW_MS`] slower
+/// is "Matching your best". Callers pass only a delta of zero or more; a faster
+/// time is a new best and has its own clip.
 pub fn push_off_best(units: &mut Vec<SpeechUnit>, delta_ms: f64, suffix_clip: &str) {
-    if delta_ms.abs() < 50.0 {
+    if delta_ms < PACE_WINDOW_MS {
         units.push(SpeechUnit::Clip("pace_matching_best".into()));
         return;
     }

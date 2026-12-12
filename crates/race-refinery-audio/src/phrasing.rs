@@ -294,6 +294,14 @@ mod tests {
     }
 
     #[test]
+    fn delta_amount_rounds_to_the_nearest_tenth() {
+        assert_eq!(keys(|u| push_delta_amount(u, 50.0)), ["n1", "tenth"]);
+        assert_eq!(keys(|u| push_delta_amount(u, 149.0)), ["n1", "tenth"]);
+        assert_eq!(keys(|u| push_delta_amount(u, 150.0)), ["n2", "tenths"]);
+        assert_eq!(keys(|u| push_delta_amount(u, 651.0)), ["n7", "tenths"]);
+    }
+
+    #[test]
     fn delta_switches_to_seconds() {
         assert_eq!(keys(|u| push_delta(u, 960.0)), ["n1", "second", "slower"]);
         assert_eq!(

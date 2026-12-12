@@ -12,13 +12,25 @@ use super::super::candidate::{Candidate, Mark};
 use super::super::context::RaceContext;
 use super::super::helpers::{
     chatter_allows_normal, chatter_is_verbose, estimate_laps_remaining, push_off_best,
-    push_versus_previous_lap, wrap_with_radio,
+    push_versus_previous_lap, wrap_with_radio, PACE_WINDOW_MS,
 };
 use super::super::rule::Rule;
 
+/// A sector compared with the best as it stood when the sector was driven,
+/// waiting to be spoken.
+#[derive(Debug, Clone, Copy)]
+struct SectorResult {
+    ms: f64,
+    /// The best before this sector; `None` the first time through.
+    prev_best: Option<f64>,
+}
+
 pub struct PaceRule {
     tracked_lap: i32,
-    announced_sectors: HashSet<i32>,
+    /// Sectors of this pass already compared, so none is compared twice.
+    seen_sectors: HashSet<i32>,
+    /// Compared sectors not yet spoken.
+    sector_results: HashMap<i32, SectorResult>,
     best_sector_ms: HashMap<i32, f64>,
     best_lap_ms: Option<f64>,
     /// Time of the lap just finished, kept only while it was valid, so the
@@ -33,7 +45,8 @@ impl PaceRule {
     pub fn new() -> Self {
         Self {
             tracked_lap: 0,
-            announced_sectors: HashSet::new(),
+            seen_sectors: HashSet::new(),
+            sector_results: HashMap::new(),
             best_sector_ms: HashMap::new(),
             best_lap_ms: None,
             previous_valid_lap_ms: None,
@@ -58,23 +71,38 @@ impl Rule for PaceRule {
     fn before_tick(&mut self, ctx: &RaceContext<'_>, settings: &AppSettings) {
         let snap = ctx.snap;
         if snap.lap != self.tracked_lap {
-            let previously_announced = self.announced_sectors.clone();
+            // The first snapshot of a lap can still list the sectors of the lap
+            // just finished: those already compared stay so.
+            let previously_seen = std::mem::take(&mut self.seen_sectors);
             self.tracked_lap = snap.lap;
-            self.announced_sectors.clear();
             for sector in &snap.sectors {
-                if sector.completed && previously_announced.contains(&sector.sector_num) {
-                    self.announced_sectors.insert(sector.sector_num);
+                if sector.completed && previously_seen.contains(&sector.sector_num) {
+                    self.seen_sectors.insert(sector.sector_num);
                 }
             }
         }
 
+        // The best moves when a sector is driven, whether or not it is spoken.
         for sector in &snap.sectors {
-            if sector.completed
-                && !self.announced_sectors.contains(&sector.sector_num)
-                && sector.time_ms.map(|ms| ms < 1000.0).unwrap_or(true)
-            {
-                self.announced_sectors.insert(sector.sector_num);
+            let num = sector.sector_num;
+            if !sector.completed {
+                // A new pass through this sector has begun.
+                self.seen_sectors.remove(&num);
+                self.sector_results.remove(&num);
+                continue;
             }
+            if !self.seen_sectors.insert(num) {
+                continue;
+            }
+            let Some(ms) = sector.time_ms.filter(|ms| *ms >= 1000.0) else {
+                continue;
+            };
+            let prev_best = self.best_sector_ms.get(&num).copied();
+            if prev_best.is_none_or(|best| ms < best) {
+                self.best_sector_ms.insert(num, ms);
+            }
+            self.sector_results
+                .insert(num, SectorResult { ms, prev_best });
         }
 
         if let Some(lap_ms) = snap.last_lap_ms {
@@ -127,26 +155,18 @@ impl Rule for PaceRule {
             return;
         }
         for sector in &ctx.snap.sectors {
-            if !sector.completed || self.announced_sectors.contains(&sector.sector_num) {
+            if !sector.completed {
                 continue;
             }
-            let Some(ms) = sector.time_ms else { continue };
-            if ms < 1000.0 {
+            let Some(result) = self.sector_results.get(&sector.sector_num) else {
                 continue;
-            }
-            let prev_best = self.best_sector_ms.get(&sector.sector_num).copied();
-            let is_pb = prev_best.map(|b| ms < b - 20.0).unwrap_or(true);
-            let plan = wrap_with_radio(
-                settings,
-                self.sector_plan(ctx, sector.sector_num, ms, prev_best, is_pb),
-            );
+            };
+            let plan = wrap_with_radio(settings, self.sector_plan(ctx, sector.sector_num, *result));
             out.push(Candidate {
                 priority: SpeechPriority::PACE,
                 plan,
                 mark: Mark::Sector {
                     num: sector.sector_num,
-                    is_pb,
-                    ms,
                 },
             });
             break;
@@ -155,11 +175,8 @@ impl Rule for PaceRule {
 
     fn apply_mark(&mut self, ctx: &RaceContext<'_>, mark: &Mark) {
         match mark {
-            Mark::Sector { num, is_pb, ms } => {
-                if *is_pb {
-                    self.best_sector_ms.insert(*num, *ms);
-                }
-                self.announced_sectors.insert(*num);
+            Mark::Sector { num } => {
+                self.sector_results.remove(num);
             }
             Mark::LapComplete | Mark::InvalidLap => {
                 self.pending_lap_plan = None;
@@ -191,27 +208,28 @@ impl PaceRule {
         &self,
         ctx: &RaceContext<'_>,
         sector_num: i32,
-        ms: f64,
-        prev_best: Option<f64>,
-        is_pb: bool,
+        result: SectorResult,
     ) -> SpeechPlan {
         let mut units = vec![SpeechUnit::Clip("sector".into())];
-        push_sector_time_callout(&mut units, sector_num, ms);
+        push_sector_time_callout(&mut units, sector_num, result.ms);
 
         // One comparison, with the sector's own best: nothing the first time through.
-        if let Some(best) = prev_best {
-            if is_pb {
-                units.push(SpeechUnit::Clip("pb_sector".into()));
-            } else {
-                push_off_best(&mut units, ms - best, "off_best_sector");
-            }
+        let delta = result.prev_best.map(|best| result.ms - best);
+        match delta {
+            Some(d) if d < 0.0 => units.push(SpeechUnit::Clip("pb_sector".into())),
+            Some(d) => push_off_best(&mut units, d, "off_best_sector"),
+            None => {}
         }
 
-        // The running lap, only when it is up and this sector did not lose time.
-        let sector_slower = !is_pb && prev_best.is_some_and(|b| ms > b + 20.0);
-        if !sector_slower
+        // The running lap, only after a new best sector or a first pass, and
+        // only when it is up by at least the window.
+        let new_or_first = delta.is_none_or(|d| d < 0.0);
+        if new_or_first
             && ctx.snap.lap_dist_pct > 0.05
-            && ctx.snap.delta_to_best_ms.is_some_and(|d| d < -80.0)
+            && ctx
+                .snap
+                .delta_to_best_ms
+                .is_some_and(|d| d <= -PACE_WINDOW_MS)
         {
             units.push(SpeechUnit::Clip("pace_on_pb".into()));
         }
@@ -227,7 +245,7 @@ impl PaceRule {
         lap_ms: f64,
     ) -> SpeechPlan {
         let prev_best = self.best_lap_ms;
-        let is_pb = prev_best.map(|b| lap_ms < b - 50.0).unwrap_or(true);
+        let is_pb = prev_best.is_none_or(|best| lap_ms < best);
 
         let mut units = vec![SpeechUnit::Clip("lap".into())];
         push_lap_time_callout(&mut units, lap_num, lap_ms);
@@ -245,7 +263,7 @@ impl PaceRule {
             // when that lap was the best, since the line before already said it.
             if let Some(previous) = self.previous_valid_lap_ms {
                 let delta = lap_ms - previous;
-                if !is_pb && delta.abs() > 80.0 && previous - best >= 50.0 {
+                if !is_pb && delta.abs() >= PACE_WINDOW_MS && previous - best >= PACE_WINDOW_MS {
                     push_versus_previous_lap(&mut units, delta);
                 }
             }
