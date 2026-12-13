@@ -927,4 +927,39 @@ mod tests {
         );
         quiet(&mut e, &snap);
     }
+
+    /// A new session on the same track: the lap count goes back and the
+    /// snapshot still carries the last lap of the session before.
+    #[test]
+    fn finished_lap_from_before_the_lap_count_went_back_is_ignored() {
+        let (mut e, mut snap) = engine_on_track("Practice");
+        drive_s1_s2(&mut e, &mut snap, 1, 31_000.0, 32_000.0);
+        new_lap(&mut snap, 2, [31_000.0, 32_000.0, 27_000.0]);
+        speak(&mut e, &snap, &settings());
+        drive_s1_s2(&mut e, &mut snap, 2, 31_000.0, 32_000.0);
+        new_lap(&mut snap, 3, [31_000.0, 32_000.0, 27_000.0]);
+        speak(&mut e, &snap, &settings());
+
+        let old = snap.finished_lap.clone();
+        snap.lap = 0;
+        snap.sectors = three([None, None, None]);
+        snap.finished_lap = old.clone();
+        quiet(&mut e, &snap);
+        snap.lap = 1;
+        quiet(&mut e, &snap);
+    }
+
+    #[test]
+    fn finished_lap_older_than_the_lap_before_is_ignored() {
+        let (mut e, mut snap) = engine_on_track("Practice");
+        drive_s1_s2(&mut e, &mut snap, 1, 31_000.0, 32_000.0);
+        new_lap(&mut snap, 2, [31_000.0, 32_000.0, 27_000.0]);
+        speak(&mut e, &snap, &settings());
+
+        snap.lap = 5;
+        snap.sectors = three([None, None, None]);
+        snap.finished_lap = finished(3, [31_000.0, 32_000.0, 26_800.0]);
+        quiet(&mut e, &snap);
+        quiet(&mut e, &snap);
+    }
 }

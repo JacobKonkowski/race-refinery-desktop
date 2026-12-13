@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use race_refinery_live::{LiveSectorProgress, LiveSnapshot};
+use race_refinery_live::{LiveFinishedLap, LiveSectorProgress, LiveSnapshot};
 
 use race_refinery_settings::AppSettings;
 
@@ -98,7 +98,7 @@ impl Rule for PaceRule {
             let key = (lap, sector.sector_num);
             self.compare(key, sector.time_ms, true);
         }
-        if let Some(finished) = &snap.finished_lap {
+        if let Some(finished) = just_finished(snap) {
             let last = last_sector_num(&finished.sectors);
             for sector in finished.sectors.iter().filter(|s| s.completed) {
                 let key = (finished.lap, sector.sector_num);
@@ -346,8 +346,8 @@ fn live_lap(snap: &LiveSnapshot) -> i32 {
             .map(|s| (s.sector_num, s.time_ms))
             .collect()
     };
-    match &snap.finished_lap {
-        Some(f) if f.lap == snap.lap - 1 => {
+    match just_finished(snap) {
+        Some(f) => {
             let live = completed(&snap.sectors);
             if !live.is_empty() && live == completed(&f.sectors) {
                 f.lap
@@ -357,6 +357,13 @@ fn live_lap(snap: &LiveSnapshot) -> i32 {
         }
         _ => snap.lap,
     }
+}
+
+/// The finished lap on the snapshot, only when it is the lap just ended. One
+/// kept from before the lap count went back, or from two or more laps ago, is
+/// ignored.
+fn just_finished(snap: &LiveSnapshot) -> Option<&LiveFinishedLap> {
+    snap.finished_lap.as_ref().filter(|f| f.lap == snap.lap - 1)
 }
 
 fn last_sector_num(sectors: &[LiveSectorProgress]) -> Option<i32> {
@@ -376,7 +383,7 @@ fn may_offer(snap: &LiveSnapshot, (lap, num): SectorKey, lap_callout_for: Option
     if shown {
         return true;
     }
-    let Some(finished) = snap.finished_lap.as_ref().filter(|f| f.lap == lap) else {
+    let Some(finished) = just_finished(snap).filter(|f| f.lap == lap) else {
         return false;
     };
     let first = finished.sectors.iter().map(|s| s.sector_num).min();
