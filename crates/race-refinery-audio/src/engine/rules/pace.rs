@@ -1,4 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use race_refinery_live::{LiveSectorProgress, LiveSnapshot};
 
 use race_refinery_settings::AppSettings;
 
@@ -25,12 +27,17 @@ struct SectorResult {
     prev_best: Option<f64>,
 }
 
+/// A sector of one lap: (lap number, sector number).
+type SectorKey = (i32, i32);
+
 pub struct PaceRule {
     tracked_lap: i32,
-    /// Sectors of this pass already compared, so none is compared twice.
-    seen_sectors: HashSet<i32>,
-    /// Compared sectors not yet spoken.
-    sector_results: HashMap<i32, SectorResult>,
+    /// Sectors already compared with their best, so none is compared twice.
+    compared: HashSet<SectorKey>,
+    /// Compared sectors that may still be spoken, oldest first.
+    sector_results: BTreeMap<SectorKey, SectorResult>,
+    /// The lap whose lap callout was last prepared.
+    lap_callout_for: Option<i32>,
     best_sector_ms: HashMap<i32, f64>,
     best_lap_ms: Option<f64>,
     /// Time of the lap just finished, kept only while it was valid, so the
@@ -45,8 +52,9 @@ impl PaceRule {
     pub fn new() -> Self {
         Self {
             tracked_lap: 0,
-            seen_sectors: HashSet::new(),
-            sector_results: HashMap::new(),
+            compared: HashSet::new(),
+            sector_results: BTreeMap::new(),
+            lap_callout_for: None,
             best_sector_ms: HashMap::new(),
             best_lap_ms: None,
             previous_valid_lap_ms: None,
@@ -70,45 +78,39 @@ impl Rule for PaceRule {
 
     fn before_tick(&mut self, ctx: &RaceContext<'_>, settings: &AppSettings) {
         let snap = ctx.snap;
-        if snap.lap != self.tracked_lap {
-            // The first snapshot of a lap can still list the sectors of the lap
-            // just finished: those already compared stay so.
-            let previously_seen = std::mem::take(&mut self.seen_sectors);
-            self.tracked_lap = snap.lap;
-            for sector in &snap.sectors {
-                if sector.completed && previously_seen.contains(&sector.sector_num) {
-                    self.seen_sectors.insert(sector.sector_num);
-                }
-            }
+        if snap.lap < self.tracked_lap {
+            // The lap count went back (a restarted session): start over.
+            self.compared.clear();
+            self.sector_results.clear();
+            self.lap_callout_for = None;
         }
+        self.tracked_lap = snap.lap;
+        let oldest = snap.lap - 1;
+        self.compared.retain(|(lap, _)| *lap >= oldest);
+        self.sector_results.retain(|(lap, _), _| *lap >= oldest);
 
-        // The best moves when a sector is driven, whether or not it is spoken.
-        for sector in &snap.sectors {
-            let num = sector.sector_num;
-            if !sector.completed {
-                // A new pass through this sector has begun.
-                self.seen_sectors.remove(&num);
-                self.sector_results.remove(&num);
-                continue;
+        // Every sector of every lap is compared once, when first seen, and the
+        // best moves then, whether or not it is spoken. The live list can be
+        // spoken from; of the finished lap, only its last sector (the live list
+        // shows that one for a single frame, which the coach may not read).
+        let lap = live_lap(snap);
+        for sector in snap.sectors.iter().filter(|s| s.completed) {
+            let key = (lap, sector.sector_num);
+            self.compare(key, sector.time_ms, true);
+        }
+        if let Some(finished) = &snap.finished_lap {
+            let last = last_sector_num(&finished.sectors);
+            for sector in finished.sectors.iter().filter(|s| s.completed) {
+                let key = (finished.lap, sector.sector_num);
+                self.compare(key, sector.time_ms, Some(sector.sector_num) == last);
             }
-            if !self.seen_sectors.insert(num) {
-                continue;
-            }
-            let Some(ms) = sector.time_ms.filter(|ms| *ms >= 1000.0) else {
-                continue;
-            };
-            let prev_best = self.best_sector_ms.get(&num).copied();
-            if prev_best.is_none_or(|best| ms < best) {
-                self.best_sector_ms.insert(num, ms);
-            }
-            self.sector_results
-                .insert(num, SectorResult { ms, prev_best });
         }
 
         if let Some(lap_ms) = snap.last_lap_ms {
             if lap_ms > 10_000.0 && self.last_lap_seen != Some(lap_ms) {
                 self.last_lap_seen = Some(lap_ms);
                 let completed_lap = snap.lap.saturating_sub(1).max(1);
+                self.lap_callout_for = Some(completed_lap);
                 if snap.last_lap_valid {
                     self.pending_lap_plan = Some(wrap_with_radio(
                         settings,
@@ -151,32 +153,26 @@ impl Rule for PaceRule {
             });
         }
 
+        let lap_callout_for = self.lap_callout_for;
+        self.sector_results
+            .retain(|key, _| may_offer(ctx.snap, *key, lap_callout_for));
         if !settings.audio_pace_enabled {
             return;
         }
-        for sector in &ctx.snap.sectors {
-            if !sector.completed {
-                continue;
-            }
-            let Some(result) = self.sector_results.get(&sector.sector_num) else {
-                continue;
-            };
-            let plan = wrap_with_radio(settings, self.sector_plan(ctx, sector.sector_num, *result));
+        if let Some((&(lap, num), result)) = self.sector_results.iter().next() {
+            let plan = wrap_with_radio(settings, self.sector_plan(ctx, num, *result));
             out.push(Candidate {
                 priority: SpeechPriority::PACE,
                 plan,
-                mark: Mark::Sector {
-                    num: sector.sector_num,
-                },
+                mark: Mark::Sector { lap, num },
             });
-            break;
         }
     }
 
     fn apply_mark(&mut self, ctx: &RaceContext<'_>, mark: &Mark) {
         match mark {
-            Mark::Sector { num } => {
-                self.sector_results.remove(num);
+            Mark::Sector { lap, num } => {
+                self.sector_results.remove(&(*lap, *num));
             }
             Mark::LapComplete | Mark::InvalidLap => {
                 self.pending_lap_plan = None;
@@ -196,6 +192,26 @@ impl Rule for PaceRule {
 }
 
 impl PaceRule {
+    /// Compares a sector with its best the first time it is seen and moves the
+    /// best; keeps the result for a callout when `keep`.
+    fn compare(&mut self, key: SectorKey, time_ms: Option<f64>, keep: bool) {
+        if !self.compared.insert(key) {
+            return;
+        }
+        let Some(ms) = time_ms.filter(|ms| *ms >= 1000.0) else {
+            return;
+        };
+        let num = key.1;
+        let prev_best = self.best_sector_ms.get(&num).copied();
+        if prev_best.is_none_or(|best| ms < best) {
+            self.best_sector_ms.insert(num, ms);
+        }
+        if keep {
+            self.sector_results
+                .insert(key, SectorResult { ms, prev_best });
+        }
+    }
+
     pub fn lap_complete_gaps(&self, ctx: &RaceContext<'_>) -> (Option<f32>, Option<f32>) {
         (ctx.snap.gap_to_car_ahead_s, ctx.snap.gap_to_car_behind_s)
     }
@@ -317,4 +333,58 @@ impl PaceRule {
 
         SpeechPlan::sequence(units)
     }
+}
+
+/// The lap the completed sectors on the live list belong to. Just after the
+/// line the live list still shows the finished lap's sectors under the new lap
+/// number: then its completed entries are exactly those of `finished_lap`. A
+/// list of the running lap can never be (its last sector is not done).
+fn live_lap(snap: &LiveSnapshot) -> i32 {
+    let completed = |list: &[LiveSectorProgress]| -> Vec<(i32, Option<f64>)> {
+        list.iter()
+            .filter(|s| s.completed)
+            .map(|s| (s.sector_num, s.time_ms))
+            .collect()
+    };
+    match &snap.finished_lap {
+        Some(f) if f.lap == snap.lap - 1 => {
+            let live = completed(&snap.sectors);
+            if !live.is_empty() && live == completed(&f.sectors) {
+                f.lap
+            } else {
+                snap.lap
+            }
+        }
+        _ => snap.lap,
+    }
+}
+
+fn last_sector_num(sectors: &[LiveSectorProgress]) -> Option<i32> {
+    sectors.iter().map(|s| s.sector_num).max()
+}
+
+/// Whether a kept sector result may still be spoken: while the live list shows
+/// it, or, for the last sector of the finished lap, until that lap's lap
+/// callout is prepared or the first sector of the next lap is done.
+fn may_offer(snap: &LiveSnapshot, (lap, num): SectorKey, lap_callout_for: Option<i32>) -> bool {
+    let live = live_lap(snap);
+    let shown = live == lap
+        && snap
+            .sectors
+            .iter()
+            .any(|s| s.completed && s.sector_num == num);
+    if shown {
+        return true;
+    }
+    let Some(finished) = snap.finished_lap.as_ref().filter(|f| f.lap == lap) else {
+        return false;
+    };
+    let first = finished.sectors.iter().map(|s| s.sector_num).min();
+    let next_lap_started = snap
+        .sectors
+        .iter()
+        .any(|s| live == lap + 1 && s.completed && Some(s.sector_num) == first);
+    last_sector_num(&finished.sectors) == Some(num)
+        && lap_callout_for.is_none_or(|done| done < lap)
+        && !next_lap_started
 }

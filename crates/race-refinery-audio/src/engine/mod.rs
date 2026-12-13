@@ -769,4 +769,162 @@ mod tests {
             finish_sector(&mut e, &mut snap, lap, ms / 3.0);
         }
     }
+
+    // --- The finished lap's sectors ------------------------------------------
+
+    use race_refinery_live::{LiveFinishedLap, LiveSectorProgress};
+
+    /// A three-sector list; `None` for a sector not done.
+    fn three(times: [Option<f64>; 3]) -> Vec<LiveSectorProgress> {
+        times
+            .iter()
+            .enumerate()
+            .map(|(i, t)| LiveSectorProgress {
+                sector_num: i as i32 + 1,
+                time_ms: *t,
+                completed: t.is_some(),
+            })
+            .collect()
+    }
+
+    fn finished(lap: i32, times: [f64; 3]) -> Option<LiveFinishedLap> {
+        Some(LiveFinishedLap {
+            lap,
+            sectors: three(times.map(Some)),
+        })
+    }
+
+    /// Drives S1 and S2 of `lap` on the live list, saying each.
+    fn drive_s1_s2(e: &mut RaceEngine, snap: &mut LiveSnapshot, lap: i32, s1: f64, s2: f64) {
+        snap.lap = lap;
+        snap.sectors = three([None, None, None]);
+        e.poll(snap, &settings());
+        snap.sectors = three([Some(s1), None, None]);
+        speak(e, snap, &settings());
+        snap.sectors = three([Some(s1), Some(s2), None]);
+        speak(e, snap, &settings());
+    }
+
+    /// The live list of a new lap, nothing done, with the lap before kept.
+    fn new_lap(snap: &mut LiveSnapshot, lap: i32, before: [f64; 3]) {
+        snap.lap = lap;
+        snap.sectors = three([None, None, None]);
+        snap.finished_lap = finished(lap - 1, before);
+    }
+
+    fn quiet(e: &mut RaceEngine, snap: &LiveSnapshot) {
+        for _ in 0..6 {
+            if let Some((_, plan)) = e.poll(snap, &settings()) {
+                panic!("said {:?}", plan.clip_keys());
+            }
+        }
+    }
+
+    #[test]
+    fn last_sector_is_read_from_the_finished_lap() {
+        let (mut e, mut snap) = engine_on_track("Practice");
+        drive_s1_s2(&mut e, &mut snap, 1, 31_000.0, 32_000.0);
+        // The lap-change snapshot is never read.
+        new_lap(&mut snap, 2, [31_000.0, 32_000.0, 27_000.0]);
+        assert_eq!(
+            speak(&mut e, &snap, &settings()),
+            sector_line(3, 27_000.0, &[])
+        );
+        drive_s1_s2(&mut e, &mut snap, 2, 31_000.0, 32_000.0);
+        new_lap(&mut snap, 3, [31_000.0, 32_000.0, 26_800.0]);
+        assert_eq!(
+            speak(&mut e, &snap, &settings()),
+            sector_line(3, 26_800.0, &["pb_sector"])
+        );
+        // The best moved: the same time again is matching.
+        drive_s1_s2(&mut e, &mut snap, 3, 31_000.0, 32_000.0);
+        new_lap(&mut snap, 4, [31_000.0, 32_000.0, 26_800.0]);
+        assert_eq!(
+            speak(&mut e, &snap, &settings()),
+            sector_line(3, 26_800.0, &["pace_matching_best"])
+        );
+    }
+
+    #[test]
+    fn lap_change_snapshot_and_finished_lap_compare_once() {
+        let (mut e, mut snap) = engine_on_track("Practice");
+        drive_s1_s2(&mut e, &mut snap, 1, 31_000.0, 32_000.0);
+        new_lap(&mut snap, 2, [31_000.0, 32_000.0, 27_000.0]);
+        speak(&mut e, &snap, &settings());
+        drive_s1_s2(&mut e, &mut snap, 2, 31_000.0, 32_000.0);
+
+        // The lap-change snapshot: lap 2's sectors on the live list under lap 3.
+        let lap2 = [31_000.0, 32_000.0, 26_800.0];
+        snap.lap = 3;
+        snap.sectors = three(lap2.map(Some));
+        snap.finished_lap = finished(2, lap2);
+        assert_eq!(
+            speak(&mut e, &snap, &settings()),
+            sector_line(3, 26_800.0, &["pb_sector"])
+        );
+        new_lap(&mut snap, 3, lap2);
+        quiet(&mut e, &snap);
+    }
+
+    #[test]
+    fn a_sector_missed_at_the_line_moves_the_best_silently() {
+        let (mut e, mut snap) = engine_on_track("Practice");
+        drive_s1_s2(&mut e, &mut snap, 1, 31_000.0, 32_000.0);
+        new_lap(&mut snap, 2, [31_000.0, 32_000.0, 27_000.0]);
+        speak(&mut e, &snap, &settings());
+
+        // Lap 2: S1 is said; S2 completes and the lap ends between two polls.
+        snap.lap = 2;
+        snap.sectors = three([None, None, None]);
+        e.poll(&snap, &settings());
+        snap.sectors = three([Some(31_000.0), None, None]);
+        speak(&mut e, &snap, &settings());
+        new_lap(&mut snap, 3, [31_000.0, 31_500.0, 27_000.0]);
+        // Only the last sector is said.
+        assert_eq!(
+            speak(&mut e, &snap, &settings()),
+            sector_line(3, 27_000.0, &["pace_matching_best"])
+        );
+        quiet(&mut e, &snap);
+
+        // S2's best moved to 31.5.
+        snap.sectors = three([Some(31_000.0), None, None]);
+        speak(&mut e, &snap, &settings());
+        snap.sectors = three([Some(31_000.0), Some(31_500.0), None]);
+        assert_eq!(
+            speak(&mut e, &snap, &settings()),
+            sector_line(2, 31_500.0, &["pace_matching_best"])
+        );
+    }
+
+    #[test]
+    fn last_sector_is_not_offered_once_the_lap_callout_is_prepared() {
+        let (mut e, mut snap) = engine_on_track("Practice");
+        drive_s1_s2(&mut e, &mut snap, 1, 31_000.0, 32_000.0);
+        new_lap(&mut snap, 2, [31_000.0, 32_000.0, 27_000.0]);
+        snap.last_lap_ms = Some(90_000.0);
+        snap.last_lap_valid = true;
+        assert_eq!(
+            speak(&mut e, &snap, &settings()),
+            lap_line(1, 90_000.0, &[])
+        );
+        quiet(&mut e, &snap);
+    }
+
+    #[test]
+    fn last_sector_is_not_offered_once_the_next_lap_s1_is_done() {
+        let (mut e, mut snap) = engine_on_track("Practice");
+        drive_s1_s2(&mut e, &mut snap, 1, 31_000.0, 32_000.0);
+        // On pit road, so the last sector is not said before S1 of lap 2.
+        new_lap(&mut snap, 2, [31_000.0, 32_000.0, 27_000.0]);
+        snap.on_pit_road = true;
+        quiet(&mut e, &snap);
+        snap.on_pit_road = false;
+        snap.sectors = three([Some(30_900.0), None, None]);
+        assert_eq!(
+            speak(&mut e, &snap, &settings()),
+            sector_line(1, 30_900.0, &["pb_sector"])
+        );
+        quiet(&mut e, &snap);
+    }
 }
