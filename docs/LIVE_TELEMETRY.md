@@ -37,7 +37,8 @@ The snapshot carries the player's current `throttle`, `brake`, `lat`, and `lon`,
 - Sector 0 at 0% is ignored
 - Sector 3 completes at lap end (not only at a YAML boundary)
 - **Mid-lap join** — current sector inferred from `lapDistPct`
-- `pending_lap_sectors` — sectors completed on the lap being closed, passed to audio at lap change
+- `pending_lap_sectors` — sectors completed on the lap being closed, shown on the live `sectors` list for the one snapshot after the lap change
+- `finishedLap` — the lap that most recently ended (`lap`, and one `sectors` entry per sector with `completed` / `timeMs` set for those recorded), on every snapshot until the next lap ends; `null` before the first lap ends and after a session reset. It exists for readers slower than the 10 Hz loop: the coach polls every 250 ms and not while it speaks, so it would often miss the one snapshot that shows the last sector. The live list and the overlays are unchanged
 
 **Timing.** Frames arrive at 10 Hz, so every crossing is worked out from the two frames either side of it, on lap distance: a sector boundary, and also the start/finish line. The line is where `LapDistPct` wraps, not the frame on which `Lap` changes. The last sector of a lap ends, and the first sector of the next begins, at that one time, so the sectors of a lap add up to the lap time. The sim gives the two in three orders:
 

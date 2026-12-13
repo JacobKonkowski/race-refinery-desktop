@@ -40,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Voice pack manifests cannot point outside the pack folder.
 - Live: sectors are only timed when their start was seen, speed is in km/h, and stopping clears the page.
 - Live: the first and last sector of a lap are timed from where the car crosses the line, not the next 10 Hz frame, so they are right to a few milliseconds and the sectors add up to the lap time.
-- Coach: a sector's best is kept when the sector is driven, so a callout held back by another no longer gives a false "New best sector" later.
+- Coach: a sector's best is kept when the sector is driven, so a callout held back by another no longer gives a false "New best sector" later. This includes the last sector, which the coach used to miss on most laps: it is now read from the finished lap kept on the live snapshot (`finishedLap`), and called on most laps.
 - Settings are saved atomically; a damaged file no longer resets every setting.
 - MCP `corner_consistency` ignores repeated laps and accepts at most 100.
 - VR: OpenXR layer state is per instance, widget opacity works, and the HUD server no longer allows other web pages to read telemetry.
