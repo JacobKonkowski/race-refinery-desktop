@@ -69,6 +69,7 @@ pub fn downsample_traces(frames: &[RawFrame]) -> Vec<TracePoint> {
         .map(|chunk| {
             let f = &chunk[0];
             TracePoint {
+                brake: f.brake as f32,
                 brake_abs_active: f
                     .brake_abs_active
                     .map(|_| chunk.iter().any(|c| c.brake_abs_active == true)),
@@ -76,7 +77,6 @@ pub fn downsample_traces(frames: &[RawFrame]) -> Vec<TracePoint> {
                 dist_pct: f.lap_dist_pct as f64,
                 speed: f.speed as f64,
                 throttle: f.throttle as f64,
-                brake: f.brake as f64,
                 throttle_raw: f.throttle_raw.map(f64::from),
                 brake_raw: f.brake_raw.map(f64::from),
                 clutch: f.clutch.map(f64::from),
