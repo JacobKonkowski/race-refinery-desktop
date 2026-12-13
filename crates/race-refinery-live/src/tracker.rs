@@ -162,6 +162,11 @@ impl LiveTracker {
         }
 
         if frame.lap != self.current_lap {
+            if frame.lap < self.current_lap {
+                // The lap count went back (a new session on the same track): the
+                // lap kept from before is not the one just ended.
+                self.finished_lap = None;
+            }
             let line = if self.current_lap > 0 && frame.lap == self.current_lap + 1 {
                 self.line_crossing(frame)
             } else {
@@ -850,5 +855,29 @@ mod tests {
         tracker.reset_session();
         let snap = tracker.snapshot_from_frame(&frame(1, 0.5, 300.0), &bounds);
         assert_eq!(snap.finished_lap, None);
+    }
+
+    #[test]
+    fn lap_count_going_back_clears_the_finished_lap() {
+        let bounds = default_bounds();
+        let mut tracker = LiveTracker::new();
+        tracker.snapshot_from_frame(&frame(1, 0.0, 0.0), &bounds);
+        tracker.snapshot_from_frame(&frame(1, 0.50, 50.0), &bounds);
+        tracker.snapshot_from_frame(&frame(2, 0.01, 100.0), &bounds);
+        tracker.snapshot_from_frame(&frame(2, 0.50, 150.0), &bounds);
+        let ended = tracker.snapshot_from_frame(&frame(3, 0.01, 200.0), &bounds);
+        assert_eq!(ended.finished_lap.as_ref().map(|l| l.lap), Some(2));
+
+        // A new session on the same track: the count goes back to 0.
+        let back = tracker.snapshot_from_frame(&frame(0, 0.90, 400.0), &bounds);
+        assert_eq!(back.finished_lap, None);
+        let lap_one = tracker.snapshot_from_frame(&frame(1, 0.01, 410.0), &bounds);
+        assert_eq!(lap_one.finished_lap, None);
+        let mid = tracker.snapshot_from_frame(&frame(1, 0.50, 460.0), &bounds);
+        assert_eq!(mid.finished_lap, None);
+
+        // Set again when lap 1 of the new session ends.
+        let next = tracker.snapshot_from_frame(&frame(2, 0.01, 510.0), &bounds);
+        assert_eq!(next.finished_lap.as_ref().map(|l| l.lap), Some(1));
     }
 }
