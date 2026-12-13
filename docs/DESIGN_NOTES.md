@@ -86,6 +86,16 @@ Short rationale for non-obvious decisions (ADR-lite). Each entry: context → de
 
 ---
 
+## The line is interpolated; laps and sectors share one 50 ms window
+
+**Context:** Frames come at 10 Hz. Sector boundaries were interpolated between frames, but a lap ended on the frame where `Lap` changed, so the first sector read short and the last long by up to 100 ms, differently each lap. Laps and sectors were also compared with different, overlapping edges (20, 50 and 80 ms), and a sector's best moved only when its callout was spoken.
+
+**Decision:** Time the start/finish line from the frames either side of the `LapDistPct` wrap, as for a boundary, and use that one time for both the lap that ends and the one that begins. Compare laps and sectors with one window of 50 ms, the smallest difference the coach can say (`1 tenth`): faster is a new best, under 50 ms slower is matching, 50 ms or more is the difference. Move a sector's best when it is driven.
+
+**Consequences:** Sectors are good to a few milliseconds and add up to the lap time (the live loop logs the check). A new best by 1 ms is called a new best. A sector held back by a higher-priority callout no longer leaves a stale best behind.
+
+---
+
 ## Related docs
 
 - [AUDIO_COACH.md](AUDIO_COACH.md) — priority details

@@ -6,7 +6,7 @@ The live monitor connects to iRacing shared memory, builds a rich `LiveSnapshot`
 
 ## Connection loop
 
-`LiveService` in [`live/mod.rs`](../src-tauri/src/live/mod.rs):
+`LiveService` in [`lib.rs`](../crates/race-refinery-live/src/lib.rs):
 
 1. `Pitwall::connect().await` — shared-memory connection
 2. On failure: `Reconnecting` state with exponential backoff
@@ -32,12 +32,23 @@ The snapshot carries the player's current `throttle`, `brake`, `lat`, and `lon`,
 
 ## Sector tracking
 
-`LiveTracker` ([`tracker.rs`](../src-tauri/src/live/tracker.rs)) detects sector crossings by **lap distance %** edge crossing (aligned with post-session [`analysis/sectors.rs`](../src-tauri/src/analysis/sectors.rs) / live [`sector_state.rs`](../src-tauri/src/live/sector_state.rs)):
+`LiveTracker` ([`tracker.rs`](../crates/race-refinery-live/src/tracker.rs)) detects sector crossings by **lap distance %** edge crossing (aligned with post-session [`analysis/sectors.rs`](../crates/race-refinery-analysis/src/sectors.rs) / live [`sector_state.rs`](../crates/race-refinery-live/src/sector_state.rs)):
 
 - Sector 0 at 0% is ignored
 - Sector 3 completes at lap end (not only at a YAML boundary)
 - **Mid-lap join** — current sector inferred from `lapDistPct`
-- `pending_lap_sectors` — sectors completed on the lap being closed, passed to audio at lap change
+- `pending_lap_sectors` — sectors completed on the lap being closed, shown on the live `sectors` list for the one snapshot after the lap change
+- `finishedLap` — the lap that most recently ended (`lap`, and one `sectors` entry per sector with `completed` / `timeMs` set for those recorded), on every snapshot until the next lap ends; `null` before the first lap ends, after a session reset, and after the lap count goes back (a new session on the same track) until the next lap ends. It exists for readers slower than the 10 Hz loop: the coach polls every 250 ms and not while it speaks, so it would often miss the one snapshot that shows the last sector. The live list and the overlays are unchanged
+
+**Timing.** Frames arrive at 10 Hz, so every crossing is worked out from the two frames either side of it, on lap distance: a sector boundary, and also the start/finish line. The line is where `LapDistPct` wraps, not the frame on which `Lap` changes. The last sector of a lap ends, and the first sector of the next begins, at that one time, so the sectors of a lap add up to the lap time. The sim gives the two in three orders:
+
+- `Lap` changes on the frame where `LapDistPct` wraps: interpolated between that frame and the one before.
+- `Lap` changes first, with the car still short of the line: extended from the last two frames to the line, when it is at most two frames' travel away.
+- `LapDistPct` wraps a frame before `Lap` changes: the wrap `advance` already saw is used.
+
+No line time is worked out across a gap of more than 1 s, a tow, a teleport or a regression; there the lap ends on the frame, and a lap whose start was not seen records no first sector.
+
+**Sum check.** When the player's last lap time next changes after a lap whose sectors were all recorded, the live loop logs the sector sum, the lap time and the difference at `debug`, or at `warn` when they differ by more than 10 ms.
 
 Live sector times feed the audio coach and overlay widgets.
 
@@ -47,10 +58,10 @@ Live sector times feed the audio coach and overlay widgets.
 
 `merge_car_idx` folds `CarIdxFrame` into the snapshot:
 
-- **Leaderboard** — [`competitors.rs`](../src-tauri/src/live/competitors.rs): positions, class, best/last lap, gap to player
+- **Leaderboard** — [`competitors.rs`](../crates/race-refinery-live/src/competitors.rs): positions, class, best/last lap, gap to player
 - **Gaps** — `CarIdxF2Time` differences between adjacent cars (ahead/behind player)
 - **Session deltas** — `LapDeltaToSessionBestLap`, `LapDeltaToSessionOptimalLap`
-- **Pack** — [`pack.rs`](../src-tauri/src/live/pack.rs) from `CarLeftRight` (Int32 enum)
+- **Pack** — [`pack.rs`](../crates/race-refinery-live/src/pack.rs) from `CarLeftRight` (Int32 enum)
 - **Flags, incidents, fuel, session remain, pits open, on-track**
 
 Traffic laps (side-by-side per `pack_state.is_traffic()`) accumulate for live coaching context.
