@@ -12,7 +12,9 @@ mod tracker;
 pub use coach_meta::{build_coach_session_meta, CoachSessionMeta};
 pub use competitors::CompetitorEntry;
 pub use pack::PackState;
-pub use snapshot::{LiveConnectionState, LiveSnapshot, LiveStatus};
+pub use snapshot::{
+    LiveConnectionState, LiveFinishedLap, LiveSectorProgress, LiveSnapshot, LiveStatus,
+};
 
 use std::sync::Arc;
 use std::time::Duration;

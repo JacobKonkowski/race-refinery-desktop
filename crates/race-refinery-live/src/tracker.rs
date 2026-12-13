@@ -9,7 +9,7 @@ use super::sector_state::{
     current_sector_from_pct, display_sector_boundaries, extrapolate_line_crossing,
     interpolate_line_crossing, is_line_wrap, sector_count, SectorSplitState,
 };
-use super::snapshot::{LiveSectorProgress, LiveSnapshot};
+use super::snapshot::{LiveFinishedLap, LiveSectorProgress, LiveSnapshot};
 
 /// How close to start/finish a frame must be to count as the start of a lap.
 const LAP_CHANGE_LINE_PCT: f32 = 0.05;
@@ -51,6 +51,8 @@ pub struct LiveTracker {
     pending_lap_sectors: Option<Vec<(i32, f64)>>,
     /// Sum of the sectors of the lap that just ended, when every one was recorded.
     finished_sector_sum_ms: Option<f64>,
+    /// The lap that most recently ended; on every snapshot until the next one ends.
+    finished_lap: Option<LiveFinishedLap>,
     roster: Vec<RosterEntry>,
     player_car_idx: i32,
     lap_accum: LapAccum,
@@ -71,6 +73,7 @@ impl LiveTracker {
             prev_session_time: None,
             pending_lap_sectors: None,
             finished_sector_sum_ms: None,
+            finished_lap: None,
             roster: Vec::new(),
             player_car_idx: -1,
             lap_accum: LapAccum::default(),
@@ -116,6 +119,7 @@ impl LiveTracker {
         self.prev_session_time = None;
         self.pending_lap_sectors = None;
         self.finished_sector_sum_ms = None;
+        self.finished_lap = None;
         self.lap_accum = LapAccum::default();
         self.last_finished_flying = None;
         self.last_finished_completed = false;
@@ -169,6 +173,10 @@ impl LiveTracker {
                 let count = sector_count(bounds);
                 self.finished_sector_sum_ms = (count > 0 && finished.len() == count)
                     .then(|| finished.iter().map(|(_, ms)| ms).sum());
+                self.finished_lap = Some(LiveFinishedLap {
+                    lap: self.current_lap,
+                    sectors: sector_progress(count, &finished),
+                });
                 self.pending_lap_sectors = Some(finished);
                 let completed =
                     lap_completed(self.lap_accum.min_dist_pct, self.lap_accum.max_dist_pct);
@@ -310,20 +318,7 @@ impl LiveTracker {
             .take()
             .unwrap_or_else(|| self.sector_state.completed_sectors().to_vec());
 
-        let sectors: Vec<LiveSectorProgress> = if count > 0 {
-            (1..=count as i32)
-                .map(|n| {
-                    let done = sector_source.iter().find(|(s, _)| *s == n);
-                    LiveSectorProgress {
-                        sector_num: n,
-                        time_ms: done.map(|(_, ms)| *ms),
-                        completed: done.is_some(),
-                    }
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let sectors = sector_progress(count, &sector_source);
 
         LiveSnapshot {
             track: self.track.clone(),
@@ -346,6 +341,7 @@ impl LiveTracker {
             current_sector,
             sector_boundaries: display_sector_boundaries(bounds),
             sectors,
+            finished_lap: self.finished_lap.clone(),
             lf_temp: frame.lf_temp,
             rf_temp: frame.rf_temp,
             lr_temp: frame.lr_temp,
@@ -361,6 +357,20 @@ impl Default for LiveTracker {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// One entry per sector of the track, filled in from the recorded times.
+fn sector_progress(count: usize, recorded: &[(i32, f64)]) -> Vec<LiveSectorProgress> {
+    (1..=count as i32)
+        .map(|n| {
+            let done = recorded.iter().find(|(s, _)| *s == n);
+            LiveSectorProgress {
+                sector_num: n,
+                time_ms: done.map(|(_, ms)| *ms),
+                completed: done.is_some(),
+            }
+        })
+        .collect()
 }
 
 fn extract_car_name(session: &SessionInfo) -> String {
@@ -762,5 +772,83 @@ mod tests {
         joined.update(&frame(1, 0.99, 99.0), &bounds);
         joined.update(&frame(2, 0.001, 99.1), &bounds);
         assert_eq!(joined.take_finished_sector_sum(), None);
+    }
+
+    fn done(lap: &LiveFinishedLap) -> Vec<(i32, Option<f64>)> {
+        lap.sectors
+            .iter()
+            .map(|s| (s.sector_num, s.completed.then_some(s.time_ms).flatten()))
+            .collect()
+    }
+
+    #[test]
+    fn finished_lap_stays_on_the_snapshot_until_the_next_lap_ends() {
+        let bounds = default_bounds();
+        let mut tracker = LiveTracker::new();
+        let first = tracker.snapshot_from_frame(&frame(1, 0.0, 0.0), &bounds);
+        assert_eq!(first.finished_lap, None);
+        tracker.snapshot_from_frame(&frame(1, 0.35, 34.0), &bounds);
+        tracker.snapshot_from_frame(&frame(1, 0.73, 72.0), &bounds);
+
+        let change = tracker.snapshot_from_frame(&frame(2, 0.01, 100.0), &bounds);
+        let finished = change.finished_lap.clone().unwrap();
+        assert_eq!(finished.lap, 1);
+        let times = done(&finished);
+        assert_eq!(times.len(), 3);
+        assert!(times.iter().all(|(_, ms)| ms.is_some()), "{times:?}");
+
+        // Later snapshots of lap 2 still carry it; the live list has moved on.
+        let later = tracker.snapshot_from_frame(&frame(2, 0.36, 134.0), &bounds);
+        assert_eq!(later.finished_lap, Some(finished.clone()));
+        assert_eq!(later.sectors.iter().filter(|s| s.completed).count(), 1);
+
+        // Replaced at the next lap end.
+        tracker.snapshot_from_frame(&frame(2, 0.73, 172.0), &bounds);
+        let next = tracker.snapshot_from_frame(&frame(3, 0.01, 200.0), &bounds);
+        assert_eq!(next.finished_lap.as_ref().map(|l| l.lap), Some(2));
+        assert_ne!(next.finished_lap, Some(finished));
+    }
+
+    #[test]
+    fn finished_lap_of_a_joined_lap_marks_unrecorded_sectors() {
+        let bounds = default_bounds();
+        let mut tracker = LiveTracker::new();
+        tracker.snapshot_from_frame(&frame(1, 0.50, 50.0), &bounds);
+        tracker.snapshot_from_frame(&frame(1, 0.73, 72.0), &bounds);
+        let snap = tracker.snapshot_from_frame(&frame(2, 0.01, 100.0), &bounds);
+        let finished = snap.finished_lap.unwrap();
+        assert_eq!(finished.lap, 1);
+        let times = done(&finished);
+        assert_eq!(times[0], (1, None));
+        assert_eq!(times[1], (2, None));
+        assert!(times[2].1.is_some(), "{times:?}");
+    }
+
+    #[test]
+    fn finished_lap_is_replaced_even_with_no_sector_recorded() {
+        let bounds = default_bounds();
+        let mut tracker = LiveTracker::new();
+        tracker.snapshot_from_frame(&frame(1, 0.0, 0.0), &bounds);
+        tracker.snapshot_from_frame(&frame(1, 0.35, 34.0), &bounds);
+        tracker.snapshot_from_frame(&frame(2, 0.01, 100.0), &bounds);
+        // Lap 2 is towed: nothing recorded, but lap 2 still replaces lap 1.
+        tracker.snapshot_from_frame(&frame(2, 0.20, 115.0), &bounds);
+        tracker.snapshot_from_frame(&frame(2, 0.95, 115.1), &bounds);
+        let snap = tracker.snapshot_from_frame(&frame(3, 0.01, 160.0), &bounds);
+        let finished = snap.finished_lap.unwrap();
+        assert_eq!(finished.lap, 2);
+        assert!(done(&finished).iter().all(|(_, ms)| ms.is_none()));
+    }
+
+    #[test]
+    fn reset_session_clears_the_finished_lap() {
+        let bounds = default_bounds();
+        let mut tracker = LiveTracker::new();
+        tracker.snapshot_from_frame(&frame(1, 0.0, 0.0), &bounds);
+        tracker.snapshot_from_frame(&frame(2, 0.01, 100.0), &bounds);
+        assert!(tracker.finished_lap.is_some());
+        tracker.reset_session();
+        let snap = tracker.snapshot_from_frame(&frame(1, 0.5, 300.0), &bounds);
+        assert_eq!(snap.finished_lap, None);
     }
 }
