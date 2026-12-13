@@ -71,7 +71,7 @@ New dependencies must pass `deny.toml` (MIT-compatible licenses; nothing GPL). T
 - `cargo deny check advisories` for Rust crates, including yanked releases.
 - `npm audit` for the npm tree. Fix what sits inside the current version ranges with `npm audit fix`; never `--force`, which can downgrade a package. The remaining flagged packages are build, test or docs tooling, not shipped in the app.
 
-Dependabot groups its weekly minor and patch updates into one pull request per ecosystem (npm, the root Cargo workspace, `src-tauri`), and all GitHub Actions updates into one. Major updates still arrive one per pull request.
+Dependabot groups its weekly minor and patch updates into one pull request per ecosystem (npm and the Cargo workspace), and all GitHub Actions updates into one. Major updates still arrive one per pull request.
 
 ---
 
