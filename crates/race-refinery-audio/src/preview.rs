@@ -10,11 +10,12 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+use super::engine::helpers::push_off_best;
 use super::pack::VoicePack;
 use super::phrases::{phrases, Tier, RADIO_BEEP_KEY};
 use super::phrasing::{
     push_delta, push_fuel_status, push_gap_seconds, push_incidents, push_lap_time_callout,
-    push_position, push_sector_time_callout, push_uint,
+    push_laps_of_fuel, push_liters, push_position, push_sector_time_callout, push_uint,
 };
 use super::player::{AudioPlayer, Playback};
 use super::speech::{SpeechPlan, SpeechUnit};
@@ -48,18 +49,22 @@ fn clip(units: &mut Vec<SpeechUnit>, key: &str) {
     units.push(SpeechUnit::Clip(key.into()));
 }
 
+/// The lap line the live coach says after a lap 3 tenths off the best: the
+/// "Lap time + delta" preset and the Settings test callout.
+pub(crate) fn push_example_lap(u: &mut Vec<SpeechUnit>) {
+    clip(u, "lap");
+    push_lap_time_callout(u, 12, 89_452.0);
+    push_off_best(u, 300.0, "pace_off_pb_intro");
+}
+
 pub fn preset_plan(id: &str) -> Option<SpeechPlan> {
     let mut u = Vec::new();
     match id {
-        "lap" => {
-            clip(&mut u, "lap");
-            push_lap_time_callout(&mut u, 12, 89_452.0);
-            push_delta(&mut u, -300.0);
-        }
+        "lap" => push_example_lap(&mut u),
         "sector" => {
             clip(&mut u, "sector");
             push_sector_time_callout(&mut u, 2, 31_420.0);
-            push_delta(&mut u, 1_240.0);
+            push_off_best(&mut u, 1_240.0, "off_best_sector");
         }
         "gap" => {
             clip(&mut u, "gap_ahead");
@@ -72,8 +77,10 @@ pub fn preset_plan(id: &str) -> Option<SpeechPlan> {
             push_uint(&mut u, 7);
         }
         "fuel" => {
+            // As the low-fuel rule says it.
             clip(&mut u, "fuel_low");
-            push_fuel_status(&mut u, 12.0, Some(5.6));
+            push_liters(&mut u, 12.0);
+            push_laps_of_fuel(&mut u, 5.6);
         }
         "incident" => push_incidents(&mut u, 15, Some(17)),
         "numbers" => {
@@ -316,6 +323,51 @@ mod tests {
             }
         }
         assert!(preset_plan("nope").is_none());
+    }
+
+    #[test]
+    fn lap_sector_and_fuel_presets_say_the_live_lines() {
+        let keys = |id| preset_plan(id).unwrap().clip_keys();
+        assert_eq!(
+            keys("lap"),
+            [
+                "lap",
+                "n12",
+                "n1",
+                "minute",
+                "n20",
+                "n9",
+                "point",
+                "n5",
+                "n3",
+                "tenths",
+                "pace_off_pb_intro"
+            ]
+        );
+        assert_eq!(
+            keys("sector"),
+            [
+                "sector",
+                "n2",
+                "n30",
+                "n1",
+                "point",
+                "n4",
+                "n1",
+                "point",
+                "n2",
+                "seconds",
+                "off_best_sector"
+            ]
+        );
+        assert_eq!(
+            keys("fuel"),
+            ["fuel_low", "n12", "liters", "about", "n6", "laps", "of_fuel"]
+        );
+        assert_eq!(
+            preset_plan("lap").unwrap().display_text(),
+            "[lap] 12, 1 minute 29.5, 3 tenths off best pace."
+        );
     }
 
     #[test]

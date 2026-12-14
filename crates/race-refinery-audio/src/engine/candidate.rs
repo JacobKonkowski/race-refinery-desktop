@@ -4,7 +4,7 @@ use super::super::speech::SpeechPlan;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mark {
     Intro,
-    Sector { num: i32, is_pb: bool, ms: f64 },
+    Sector { lap: i32, num: i32 },
     LapComplete,
     InvalidLap,
     Flags,

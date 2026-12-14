@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Clean break, no migration.** Settings, the session database, and the track map cache now live in `%LOCALAPPDATA%\race-refinery\` and start fresh; the old `%LOCALAPPDATA%\pitwall-desktop\` folder is not read. Reinstall the VR layer from Live → Install VR layer; installing removes any old PitWall layer registration.
 - **Audio coach is clips-only.** Piper and Windows speech are gone. Every word is a clip from the active voice pack, made ahead of time; nothing is synthesized at run time. Retired settings `audioCoachVoice` / `audioCoachRate` are ignored on load.
 - **New default coach voice, Heart**, generated ahead of time with Kokoro-82M and reviewed clip by clip. The pack id stays `default`, so no setting changes; the recorded default voice is removed.
+- **Clearer lap, sector and fuel callouts.** Every delta now says what it is against, once: "Lap 12, 1 minute 29.5, 3 tenths off best pace", "1 tenth slower versus previous lap", "Sector 2, 31.4, 2 tenths off best sector". A sector makes one comparison with its best, plus "On personal best pace" when the lap is up; the session-best delta is gone from lap and sector callouts. The previous-lap figure is now worked out from the two lap times instead of iRacing's running delta, which already belonged to the new lap. Lap-end fuel says "Fuel 12 liters, about 6 laps". The Voice Studio presets and the Settings test callout say the same lines. One new clip, `off_best_sector`, is in both built-in voices; a pack you recorded shows it as missing in Voice Studio and says "Sector 2, 31.4, 2 tenths" until you record it.
+- **One window for lap and sector comparisons.** Laps and sectors now use the same edges, at 50 ms: any faster time is a new best, up to 50 ms slower is "Matching your best", and 50 ms or more says the difference. The previous-lap line needs 50 ms between the laps (was 80), and "On personal best pace" follows only a new best sector or a first pass, with the lap 50 ms or more up.
 - **Track names include the layout** (e.g. `Daytona International Speedway - Oval`), so layouts no longer share a map or compare with each other. Existing sessions are renamed from their IBT on launch when the file is still there.
 
 - **Redesigned interface**: left navigation rail, new default palette with timing-screen purple and green, and bundled fonts.
@@ -37,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Coach: fuel use per lap is measured at the line, and a flag is announced again after it clears.
 - Voice pack manifests cannot point outside the pack folder.
 - Live: sectors are only timed when their start was seen, speed is in km/h, and stopping clears the page.
+- Live: the first and last sector of a lap are timed from where the car crosses the line, not the next 10 Hz frame, so they are right to a few milliseconds and the sectors add up to the lap time.
+- Coach: a sector's best is kept when the sector is driven, so a callout held back by another no longer gives a false "New best sector" later. This includes the last sector, which the coach used to miss on most laps: it is now read from the finished lap kept on the live snapshot (`finishedLap`), and called on most laps.
 - Settings are saved atomically; a damaged file no longer resets every setting.
 - MCP `corner_consistency` ignores repeated laps and accepts at most 100.
 - VR: OpenXR layer state is per instance, widget opacity works, and the HUD server no longer allows other web pages to read telemetry.

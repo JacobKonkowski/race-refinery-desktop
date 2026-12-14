@@ -70,6 +70,7 @@ pb_sector=New best sector.
 pace_on_pb=On personal best pace.
 pace_matching_best=Matching your best.
 pace_off_pb_intro=Off best pace.
+off_best_sector=Off best sector.
 
 [engineer gaps]
 gap_ahead=Gap ahead.

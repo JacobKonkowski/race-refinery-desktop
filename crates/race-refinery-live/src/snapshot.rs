@@ -21,12 +21,23 @@ pub struct LiveStatus {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSectorProgress {
     pub sector_num: i32,
     pub time_ms: Option<f64>,
     pub completed: bool,
+}
+
+/// The lap that most recently ended, with one entry per sector of the track
+/// (`completed` and `time_ms` set for those recorded). Kept on every snapshot
+/// until the next lap ends, so a reader that polls slower than the 10 Hz live
+/// loop still sees every sector of every lap.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveFinishedLap {
+    pub lap: i32,
+    pub sectors: Vec<LiveSectorProgress>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -64,6 +75,8 @@ pub struct LiveSnapshot {
     /// Normalized region start pcts (0..1) plus implicit finish at 1.0.
     pub sector_boundaries: Vec<f64>,
     pub sectors: Vec<LiveSectorProgress>,
+    /// The lap that most recently ended and its sectors; `None` before the first.
+    pub finished_lap: Option<LiveFinishedLap>,
     pub lf_temp: f32,
     pub rf_temp: f32,
     pub lr_temp: f32,
