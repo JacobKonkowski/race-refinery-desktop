@@ -13,7 +13,7 @@ race-refinery-telemetry = { path = "../race-refinery-telemetry" }
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
-notify = "8"
+notify = "9"
 parking_lot = "0.12"
 pitwall = { version = "0.1", features = ["derive"] }
 sha2 = "0.10"
