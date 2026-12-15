@@ -64,6 +64,17 @@ The coach plays only clips made ahead of time; nothing is synthesized at run tim
 
 ---
 
+## Dependencies
+
+New dependencies must pass `deny.toml` (MIT-compatible licenses; nothing GPL). To check advisories locally before a push:
+
+- `cargo deny check advisories` for Rust crates, including yanked releases.
+- `npm audit` for the npm tree. Fix what sits inside the current version ranges with `npm audit fix`; never `--force`, which can downgrade a package. The remaining flagged packages are build, test or docs tooling, not shipped in the app.
+
+Dependabot groups its weekly minor and patch updates into one pull request per ecosystem (npm and the Cargo workspace), and all GitHub Actions updates into one. Major updates still arrive one per pull request.
+
+---
+
 ## CI
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) on PRs to `main`:
@@ -72,6 +83,7 @@ The coach plays only clips made ahead of time; nothing is synthesized at run tim
 - `npm test` → `npm run build`
 - `cargo fmt --check`, `clippy -D warnings`, `cargo test --workspace --lib`
 - `cargo deny check licenses bans sources`
+- `cargo deny check advisories` runs as its own job, so a new advisory does not block unrelated merges
 - `npm run docs:api` (smoke — rustdoc + TypeDoc)
 
 ---
