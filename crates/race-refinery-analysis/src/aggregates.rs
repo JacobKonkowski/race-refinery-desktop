@@ -69,27 +69,25 @@ pub fn downsample_traces(frames: &[RawFrame]) -> Vec<TracePoint> {
         .map(|chunk| {
             let f = &chunk[0];
             TracePoint {
-                brake: f.brake as f32,
-                brake_abs_active: f
-                    .brake_abs_active
-                    .map(|_| chunk.iter().any(|c| c.brake_abs_active == true)),
-                elapsed_ms: lap_start.map(|t0| (f.session_time - t0) * 1000.0),
-                dist_pct: f.lap_dist_pct as f64,
-                speed: f.speed as f64,
-                throttle: f.throttle as f64,
-                throttle_raw: f.throttle_raw.map(f64::from),
-                brake_raw: f.brake_raw.map(f64::from),
-                clutch: f.clutch.map(f64::from),
-                clutch_raw: f.clutch_raw.map(f64::from),
-                handbrake_raw: f.handbrake_raw.map(f64::from),
-                gear: f.gear,
-                steering: f.steering_wheel_angle as f64,
-                lat: f.lat_accel,
-                lon: f.long_accel,
-                rpm: f.rpm.map(f64::from),
-                lat_accel: f.lat_accel.map(f64::from),
-                long_accel: f.long_accel.map(f64::from),
-                yaw_rate: f.yaw_rate.map(f64::from),
+                brake: Some(f.brake),
+                brake_raw: f.brake_raw,
+                clutch: f.clutch,
+                clutch_raw: f.clutch_raw,
+                handbrake_raw: f.handbrake_raw,
+                push_to_pass: f.push_to_pass,
+                steering_wheel_angle: Some(f.steering_wheel_angle),
+                throttle: Some(f.throttle),
+                throttle_raw: f.throttle_raw,
+                brake_abs_active: f.brake_abs_active,
+                fuel_use_per_hour: f.fuel_use_per_hour,
+                gear: Some(f.gear),
+                rpm: Some(f.rpm),
+                speed: Some(f.speed),
+                lap_dist: Some(f.lap_dist),
+                lap_dist_pct: Some(f.lap_dist_pct),
+                lat: Some(f.lat),
+                lon: Some(f.lon),
+                elapsed_ms: lap_start.map(|t0| (f.session_time - t0.unwrap()) * 1000.0)
             }
         })
         .collect()
@@ -105,10 +103,10 @@ mod tests {
             speed,
             gear: 3,
             fuel_level: fuel,
-            lf_temp: temp,
-            rf_temp: temp,
-            lr_temp: temp,
-            rr_temp: temp,
+            lf_temp_m: Some(temp),
+            rf_temp_m: Some(temp),
+            lr_temp_m: Some(temp),
+            rr_temp_m: Some(temp),
             ..Default::default()
         }
     }
@@ -138,8 +136,8 @@ mod tests {
         frames[0].clutch = Some(0.125);
         frames[0].clutch_raw = Some(0.0625);
         frames[0].handbrake_raw = Some(0.0);
-        frames[0].lat = Some(41.0);
-        frames[0].lon = Some(-88.0);
+        frames[0].lat = 41.0;
+        frames[0].lon = -88.0;
         frames[3].session_time = 10.5;
         let points = downsample_traces(&frames);
         assert_eq!(points.len(), 1);

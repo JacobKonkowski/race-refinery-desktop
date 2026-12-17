@@ -48,7 +48,7 @@ pub fn drop_sticky_lap_times(laps: &mut [AnalyzedLap]) {
         let Some(t) = lap.lap_time_ms else {
             continue;
         };
-        let incomplete = !has_full_coverage(lap.lap_dist_pct_max);
+        let incomplete = !has_full_coverage(lap.lap_dist_pct_max.unwrap());
         let not_ok = lap.delta_best_ok != Some(true) || lap.delta_session_best_ok != Some(true);
         if let Some(prev) = last_kept.get(&lap.session_num) {
             if (t - prev).abs() < STICKY_EPS_MS && (incomplete || not_ok) {
@@ -62,7 +62,7 @@ pub fn drop_sticky_lap_times(laps: &mut [AnalyzedLap]) {
 
 /// Drop phantom reset buckets and renumber laps 1..N within each sub-session.
 pub fn remove_phantom_laps(mut laps: Vec<AnalyzedLap>) -> Vec<AnalyzedLap> {
-    laps.retain(|l| !is_phantom_lap(l.iracing_lap, l.lap_dist_pct_max));
+    laps.retain(|l| !is_phantom_lap(l.iracing_lap, l.lap_dist_pct_max.unwrap()));
     renumber_laps(&mut laps);
     laps
 }
