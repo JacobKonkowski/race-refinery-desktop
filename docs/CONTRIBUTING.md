@@ -73,6 +73,8 @@ New dependencies must pass `deny.toml` (MIT-compatible licenses; nothing GPL). T
 
 Dependabot groups its weekly minor and patch updates into one pull request per ecosystem (npm and the Cargo workspace), and all GitHub Actions updates into one. Major updates still arrive one per pull request.
 
+Keep the npm Tauri packages (`@tauri-apps/api`, `@tauri-apps/cli`, the plugins) on the same minor as their Rust crates, or `tauri build` stops; take a Dependabot update of one side only together with the other. See [RELEASING.md](RELEASING.md#tauri-versions).
+
 ---
 
 ## CI

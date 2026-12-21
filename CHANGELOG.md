@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Release pipeline fixed.** Tag builds now bundle the OpenXR layer, attach both installers to a draft pre-release, and can be run by hand; the npm Tauri packages are aligned with the Rust crate (2.12). No change to the app.
 - **Dependencies updated** to clear security advisories and yanked releases (`serde_json`, `serde`, `pin-project-lite`; the npm test and build tooling, including `vitest` 5). Dependabot now groups minor and patch updates into one pull request per ecosystem. No change to the app.
 - **Renamed from PitWall to Race Refinery.** Bundle ID is now `com.racerefinery.desktop`, crates are `race-refinery-*`, the OpenXR layer is `XR_APILAYER_RACE_REFINERY_overlay` (`race-refinery-openxr-layer.dll`), and the VR shared memory is `Local\RaceRefineryVR`.
 - **Clean break, no migration.** Settings, the session database, and the track map cache now live in `%LOCALAPPDATA%\race-refinery\` and start fresh; the old `%LOCALAPPDATA%\pitwall-desktop\` folder is not read. Reinstall the VR layer from Live → Install VR layer; installing removes any old PitWall layer registration.

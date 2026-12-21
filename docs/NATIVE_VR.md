@@ -92,6 +92,9 @@ After staging the DLL + manifest, build the MSI:
 npm run tauri build
 ```
 
+The CI `release` job builds and stages the layer itself on tag pushes; see
+[RELEASING.md](RELEASING.md).
+
 ## Install and enable
 
 In Race Refinery: start the live monitor, then **Start in-headset HUD** with VR mode
