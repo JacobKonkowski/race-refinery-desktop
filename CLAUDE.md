@@ -20,60 +20,69 @@ Do not load the docs wholesale. Read the one that covers the area you are changi
 
 ## Workflow
 
-Work goes through two roles, held by different models. **Fable plans and reviews. Opus builds**,
-unless the plan's header names Sonnet as builder (work that copies an existing pattern, such as
-a new callout rule beside a similar one). If you are not sure which role you hold in a session,
-ask the user before doing anything.
+The session's model, Fable, plans, briefs and verifies. **Fable does not change code itself.**
+Every code change goes to a subagent that Fable launches in the same session with the Agent
+tool: Opus for complex changes, Sonnet for simple ones. If the session's model is not Fable,
+ask the user how they want to work before doing anything.
 
-1. **Design** (planner, with the user). Talk the piece through: options, a worked example of
-   each, and a recommendation. Record what is settled in the design file for that area under
-   `docs/plans/` straight away.
-2. **Plan** (planner). Write one numbered plan in `docs/plans/`. Plans are written one at a time:
-   what the user finds by using the last one shapes the next. Do not write plans ahead.
-3. **Build** (builder). The user points a session at one plan. Work in the main checkout on a
-   local branch named for it (`plan-03-coach-variants`), cut from an up-to-date `main`. Follow
-   `docs/plans/README.md`. When unsure, write the question in the plan file and stop rather
-   than guess. Finish by filling in the plan's "Report" section and setting its status to
-   "in review".
-4. **Review** (planner). Read the branch's diff against the plan, run the plan's checks, and
-   check the docs against the code. Write what must be fixed in the plan's "Review" section,
-   or say it is ready.
-5. **Land.** Only when the user accepts it: push the branch and open a pull request. CI runs
+1. **Talk it through** with the user: options, a worked example of each, and a recommendation.
+   What to build is settled in the conversation; there are no plan files.
+2. **Build.** When the user says to go ahead, cut a local branch from an up-to-date `main`,
+   named for the work (`coach-variants`). Write a brief (the files, the exact behaviour wanted,
+   the docs to read and to update, how to verify) and launch the subagent.
+3. **Verify.** Read the diff against what was agreed, run the full checks, and check the docs
+   against the code. Anything to fix, however small, goes back to a subagent.
+4. **Land.** Only when the user accepts it: push the branch and open a pull request. CI runs
    there. The user merges; never merge or enable auto-merge.
-6. Back to step 1 with what was learned.
 
-The planner never changes code, not even a small fix found in review; it goes back to the
-builder. The planner writes only `CLAUDE.md` and `docs/plans/`. The builder does not change the
-design or the scope of a plan; it asks.
+Who does what:
 
-`docs/plans/` is local and gitignored: plans, reports and reviews are never committed. It lives
-only in the main checkout, so builds do not run in a separate worktree. If the folder is
-missing, say so and stop.
+| Task | Who |
+|---|---|
+| Reading a specific piece of code to plan a change | Fable, directly |
+| Searching or reading widely across many files | Haiku or Sonnet agent (Explore) |
+| Changes to code and docs | Opus or Sonnet agent |
+| Builds and tests during the work | The agent writing the code |
+| Diagnosing a failing build or test | Opus or Sonnet agent (the fix is a code change) |
+| Builds and tests as a final check | Fable, directly |
+| Final review of the diff, and of the docs against the code | Fable, directly |
+
+Which model writes the code:
+
+- **Opus**: the coach's rules and timing, telemetry, the VR layer, threading, IPC,
+  architecture, and anything tuned by feel.
+- **Sonnet**: well-specified, contained changes that copy an existing pattern, such as a new
+  callout rule beside a similar one, a setting, or a docs update.
+- **Haiku**: never writes code; searching and summarizing only.
+
+Rules that hold throughout:
 
 - **Talking about design is not a go-ahead to build.** Change code only when asked to.
-- **Never commit to `main`. Never push until the user has accepted the plan.**
+- **Never commit to `main`. Never push until the user has accepted the work.**
+- A subagent does not change the design or widen the work. When it is unsure, it stops and
+  reports the question, and Fable takes it to the user.
+- Fable itself writes only `CLAUDE.md`.
 
 ## Sessions and output
 
-- One session per plan build and one per review, each started fresh. Everything a session needs
-  is in `CLAUDE.md`, the plan file, the docs the plan names, and the branch diff. Design talk
-  may run longer.
-- Use Sonnet subagents (the Explore agent) for searching and reading code, and ask them for the
-  conclusion with `file:line` references, not file contents. Keep the session's model for
-  judgement.
+- A subagent knows only its brief. Point it at the files and docs rather than retyping them.
+  Send fixes to the same subagent while it is still reachable, so it keeps its context;
+  otherwise brief a new one.
+- One subagent writes at a time: they share the checkout.
+- Ask search agents for the conclusion with `file:line` references, not file contents. Keep
+  the session's model for judgement.
 - Keep command output short. Send long output to a file in the scratchpad and print only the
   summary and the failures. Never print a full build or test log.
-- While building, test only the crate or files you changed. Run the full set once, at the end.
 - Read part of a large file (`src-tauri/src/commands/mod.rs`, `docs/API.md`), not all of it.
 
 ## Checking work
 
-Narrow, while building:
+Narrow, by the subagent while it builds (only the crate or files it changed):
 
 - One crate: `cargo test -p race-refinery-audio --lib -q`
 - Frontend: `npx vitest run src/features/analyze` and `npx tsc --noEmit`
 
-Full, once before "in review" (this is what CI runs):
+Full, by Fable once as the final check (this is what CI runs):
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
@@ -82,8 +91,8 @@ Full, once before "in review" (this is what CI runs):
 - `powershell -ExecutionPolicy Bypass -File scripts/check-ipc-drift.ps1` when a command or IPC
   type changed
 
-Sound, the VR headset and a running iRacing session cannot be checked from a session. List
-those under "Not checked" in the report for the user to try.
+Sound, the VR headset and a running iRacing session cannot be checked from a session. Tell the
+user what was not checked, for them to try.
 
 ## Rules for the code
 
