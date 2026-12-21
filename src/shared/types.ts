@@ -380,6 +380,12 @@ export interface LiveSectorProgress {
   completed: boolean;
 }
 
+/** The lap that most recently ended, one entry per sector; kept until the next lap ends. */
+export interface LiveFinishedLap {
+  lap: number;
+  sectors: LiveSectorProgress[];
+}
+
 export type PackState =
   | "off"
   | "clear"
@@ -435,6 +441,8 @@ export interface LiveSnapshot {
   currentSector: number;
   sectorBoundaries: number[];
   sectors: LiveSectorProgress[];
+  /** The lap that most recently ended and its sectors; `null` before the first. */
+  finishedLap: LiveFinishedLap | null;
   lfTemp: number;
   rfTemp: number;
   lrTemp: number;

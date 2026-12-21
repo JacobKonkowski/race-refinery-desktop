@@ -1,7 +1,7 @@
 use race_refinery_live::PackState;
 use race_refinery_settings::{AppSettings, ChatterLevel};
 
-use super::super::phrasing::push_delta;
+use super::super::phrasing::{push_delta, push_delta_amount};
 use super::super::speech::{SpeechPlan, SpeechUnit};
 
 pub fn pack_clear_clip(prev_pack: PackState) -> &'static str {
@@ -12,22 +12,30 @@ pub fn pack_clear_clip(prev_pack: PackState) -> &'static str {
     }
 }
 
-pub fn push_pace_delta_units(units: &mut Vec<SpeechUnit>, delta_ms: f64) {
-    if delta_ms.abs() < 50.0 {
+/// The smallest difference the coach can say ("1 tenth"), and the one window
+/// for every lap and sector comparison: a time below its best is a new best,
+/// up to this much slower is "Matching your best", and from here on the
+/// difference is spoken. Also the least the running lap must be up for
+/// "On personal best pace", and laps must differ by for the previous-lap line.
+pub const PACE_WINDOW_MS: f64 = 50.0;
+
+/// How far off a best: "3 tenths" + `suffix_clip` ("off best pace", "off best
+/// sector"), which already says the direction. Under [`PACE_WINDOW_MS`] slower
+/// is "Matching your best". Callers pass only a delta of zero or more; a faster
+/// time is a new best and has its own clip.
+pub fn push_off_best(units: &mut Vec<SpeechUnit>, delta_ms: f64, suffix_clip: &str) {
+    if delta_ms < PACE_WINDOW_MS {
         units.push(SpeechUnit::Clip("pace_matching_best".into()));
         return;
     }
-    if delta_ms > 0.0 {
-        units.push(SpeechUnit::Clip("pace_off_pb_intro".into()));
-    }
-    push_delta(units, delta_ms);
+    push_delta_amount(units, delta_ms);
+    units.push(SpeechUnit::Clip(suffix_clip.into()));
 }
 
-/// Delta followed by the `suffix_clip` naming what it is relative to
-/// (`versus_previous_lap`, `off_session_best`).
-pub fn push_pace_delta_with_suffix(units: &mut Vec<SpeechUnit>, delta_ms: f64, suffix_clip: &str) {
-    push_pace_delta_units(units, delta_ms);
-    units.push(SpeechUnit::Clip(suffix_clip.into()));
+/// "1 tenth slower versus previous lap" (or faster).
+pub fn push_versus_previous_lap(units: &mut Vec<SpeechUnit>, delta_ms: f64) {
+    push_delta(units, delta_ms);
+    units.push(SpeechUnit::Clip("versus_previous_lap".into()));
 }
 
 pub fn estimate_laps_remaining(fuel_level: f32, fuel_per_lap: &[f32]) -> Option<f32> {

@@ -1,10 +1,12 @@
 """Generate a prototype Race Refinery voice pack from a Kokoro stock voice.
 
 Usage:  uv run generate.py --voice am_michael
+        uv run generate.py --voice am_michael --missing
 
 Reads every key in crates/race-refinery-audio/src/phrases.txt, synthesizes it with
 Kokoro (CPU), cleans each take the way Voice Studio does, checks it, and writes a
-complete pack to out/proto-kokoro-<voice>/. See README.md.
+complete pack to out/proto-kokoro-<voice>/. With --missing it only adds the keys the
+existing pack has no clip for, and changes nothing else. See README.md.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -47,6 +50,8 @@ MAX_ATTEMPTS = 3  # generations per take before giving up
 RETRY_SPEED_STEP = 0.1
 MULTI_TAKE_SECTIONS = {"engineer numbers", "engineer glue"}
 SEEDS = (1, 2, 3)
+# The "{n}-" after "{key}." in a spare take's file name.
+TAKE_N_RE = re.compile(r"^(?P<n>\d+)-(plain|stop)-seed\d+-x[\d.]+\.wav$")
 
 
 @dataclass
@@ -166,17 +171,118 @@ def write_wav(path: Path, audio: np.ndarray) -> None:
     sf.write(str(path), audio, PACK_RATE, subtype="PCM_16")
 
 
+def generate_takes(synth: Synth, phrase: Phrase, ref: float | None,
+                   rejects: list[str]) -> list[Take]:
+    """Three seeds of the prompt, and three more with a full stop when it has none,
+    sorted nearest the reference length first (the median when there is none)."""
+    texts = [phrase.prompt]
+    if not phrase.prompt.endswith("."):
+        texts.append(phrase.prompt + ".")
+    takes = []
+    for text in texts:
+        for seed in SEEDS:
+            take = generate_take(synth, phrase, text, seed, ref, rejects)
+            if take:
+                takes.append(take)
+    if takes:
+        target = ref if ref is not None else float(np.median([t.duration for t in takes]))
+        takes.sort(key=lambda t: abs(t.duration - target))
+    return takes
+
+
+def take_name(key: str, n: int, take: Take) -> str:
+    stop = "stop" if take.text.endswith(".") else "plain"
+    return f"{key}.{n}-{stop}-seed{take.seed}-x{take.speed}.wav"
+
+
+def chosen_entry(phrase: Phrase, take: Take) -> dict:
+    return {
+        "text": take.text,
+        "prompt": "stop" if take.text != phrase.prompt else "plain",
+        "seed": take.seed,
+        "speed": take.speed,
+    }
+
+
+def read_json_object(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected a JSON object")
+    return data
+
+
+def add_missing(voice: str, pack_id: str, pack: Path, phrases: list[Phrase]) -> int:
+    """Generate only the keys with no {key}.wav in an existing pack. Writes those clips and
+    their spare takes, and adds them to manifest.json and to "chosen" in takes/summary.json;
+    deletes and rewrites nothing else."""
+    if not pack.is_dir():
+        print(f"{pack_id}: no such pack in {OUT}; --missing only adds to an existing pack")
+        return 1
+    missing = [p for p in phrases if not (pack / f"{p.key}.wav").exists()]
+    if not missing:
+        print(f"{pack_id}: nothing missing, all {len(phrases)} keys have a clip")
+        return 0
+    manifest_path = pack / "manifest.json"
+    takes_dir = pack / "takes"
+    summary_path = takes_dir / "summary.json"
+    try:
+        manifest = read_json_object(manifest_path) if manifest_path.exists() else {}
+        summary = read_json_object(summary_path) if summary_path.exists() else {}
+    except (OSError, ValueError) as e:
+        print(f"{pack_id}: {e}; nothing written")
+        return 1
+    print(f"{pack_id}: generating {len(missing)} missing key(s): "
+          f"{', '.join(p.key for p in missing)}")
+    takes_dir.mkdir(exist_ok=True)
+    synth = Synth(voice)
+    rejects: list[str] = []
+    failed: list[str] = []
+    chosen: dict[str, dict] = {}
+    for phrase in missing:
+        takes = generate_takes(synth, phrase, reference_duration(phrase.key), rejects)
+        if not takes:
+            failed.append(phrase.key)
+            continue
+        best, spare = takes[0], takes[1:]
+        # Number after any takes already there, so none is overwritten.
+        used = [int(m["n"]) for f in takes_dir.glob(f"{phrase.key}.*.wav")
+                if (m := TAKE_N_RE.match(f.name[len(phrase.key) + 1:]))]
+        first = max(used, default=0) + 1
+        for n, t in enumerate(spare, start=first):
+            write_wav(takes_dir / take_name(phrase.key, n, t), t.audio)
+        write_wav(pack / f"{phrase.key}.wav", best.audio)
+        manifest[phrase.key] = f"{phrase.key}.wav"
+        chosen[phrase.key] = chosen_entry(phrase, best)
+
+    if chosen:
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        merged = summary.get("chosen")
+        summary["chosen"] = {**(merged if isinstance(merged, dict) else {}), **chosen}
+        summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print(f"{pack_id}: added {len(chosen)}/{len(missing)} clips, {len(rejects)} rejected")
+    if failed:
+        print(f"FAILED keys: {', '.join(failed)}")
+        return 1
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--voice", required=True, help="Kokoro voice name, e.g. am_michael")
     parser.add_argument("--force", action="store_true",
                         help="delete the pack even if out/review.json has review work for it")
+    parser.add_argument("--missing", action="store_true",
+                        help="only add the keys the existing pack has no clip for")
     args = parser.parse_args()
     voice = args.voice
+    if args.missing and args.force:
+        parser.error("--missing deletes nothing, so --force does not apply")
 
     phrases = read_registry(PHRASES)
     pack_id = f"proto-kokoro-{voice.replace('_', '-')}"
     pack = OUT / pack_id
+    if args.missing:
+        return add_missing(voice, pack_id, pack, phrases)
     if pack.exists():
         if not guard_reviewed_pack(OUT, pack_id, args.force):
             return 1
@@ -195,24 +301,13 @@ def main() -> int:
     for phrase in phrases:
         ref = reference_duration(phrase.key)
         if phrase.section in MULTI_TAKE_SECTIONS:
-            texts = [phrase.prompt]
-            if not phrase.prompt.endswith("."):
-                texts.append(phrase.prompt + ".")
-            takes = []
-            for text in texts:
-                for seed in SEEDS:
-                    take = generate_take(synth, phrase, text, seed, ref, rejects)
-                    if take:
-                        takes.append(take)
+            takes = generate_takes(synth, phrase, ref, rejects)
             if not takes:
                 failed.append(phrase.key)
                 continue
-            target = ref if ref is not None else float(np.median([t.duration for t in takes]))
-            takes.sort(key=lambda t: abs(t.duration - target))
             best, spare = takes[0], takes[1:]
             for i, t in enumerate(spare, start=1):
-                stop = "stop" if t.text.endswith(".") else "plain"
-                write_wav(takes_dir / f"{phrase.key}.{i}-{stop}-seed{t.seed}-x{t.speed}.wav", t.audio)
+                write_wav(takes_dir / take_name(phrase.key, i, t), t.audio)
         else:
             best = generate_take(synth, phrase, phrase.prompt, SEEDS[0], ref, rejects)
             if best is None:
@@ -220,12 +315,7 @@ def main() -> int:
                 continue
         write_wav(pack / f"{phrase.key}.wav", best.audio)
         manifest[phrase.key] = f"{phrase.key}.wav"
-        chosen[phrase.key] = {
-            "text": best.text,
-            "prompt": "stop" if best.text != phrase.prompt else "plain",
-            "seed": best.seed,
-            "speed": best.speed,
-        }
+        chosen[phrase.key] = chosen_entry(phrase, best)
 
     elapsed = time.perf_counter() - started
     generated = synth.calls
