@@ -21,8 +21,8 @@ flowchart LR
 |------|--------|-------|
 | File detect | `ingest/watcher.rs` | `notify` on telemetry folder, create events |
 | Single-flight | `import_runner.rs` | `import_gate` mutex; progress events |
-| Parse | `ibt_importer.rs` | `pitwall` crate; identity key = path+size+mtime |
-| Frames | `frame_extractor.rs` | Pre-resolved offsets; tire channels optional (`*tempM` → `*tempCM`) |
+| Parse | `ibt_importer.rs` | Native reader `ibt_importer_raw.rs` (std only, see `docs/newImporter.md`); session YAML read by `session_yaml.rs` (std only); no `pitwall`; identity key = path+size+mtime |
+| Frames | `frame_extractor.rs` | Pre-resolved channels, each read by its declared type; tire channels optional (`*tempM` → `*tempCM`) |
 
 Skip of an already-imported file returns the **existing** `session_id` and still emits `import-complete`.
 

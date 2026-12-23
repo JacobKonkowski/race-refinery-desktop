@@ -1,107 +1,101 @@
 //! Pre-resolved variable offsets for fast per-frame extraction (no allocation).
 
 use anyhow::{Context, Result};
-use pitwall::{VarData, VariableInfo, VariableSchema};
 
 use race_refinery_analysis::RawFrame;
 
+use crate::ibt_importer_raw::{RawIbt, VarHeader};
+
 pub struct FastFrameExtractor {
-    session_num: Option<VariableInfo>,
-    lap: VariableInfo,
-    lap_dist_pct: VariableInfo,
-    speed: VariableInfo,
-    throttle: VariableInfo,
-    brake: VariableInfo,
-    steering: VariableInfo,
-    gear: VariableInfo,
-    fuel_level: VariableInfo,
-    on_pit_road: VariableInfo,
-    session_time: VariableInfo,
+    session_num: Option<VarHeader>,
+    lap: VarHeader,
+    lap_dist_pct: VarHeader,
+    speed: VarHeader,
+    throttle: VarHeader,
+    brake: VarHeader,
+    steering: VarHeader,
+    gear: VarHeader,
+    fuel_level: VarHeader,
+    on_pit_road: VarHeader,
+    session_time: VarHeader,
     // Optional: present in modern IBT files, absent in older ones.
-    lap_last_lap_time: Option<VariableInfo>,
-    delta_best_ok: Option<VariableInfo>,
-    delta_session_best_ok: Option<VariableInfo>,
-    lat: Option<VariableInfo>,
-    lon: Option<VariableInfo>,
-    throttle_raw: Option<VariableInfo>,
-    brake_raw: Option<VariableInfo>,
-    clutch: Option<VariableInfo>,
-    clutch_raw: Option<VariableInfo>,
-    handbrake_raw: Option<VariableInfo>,
-    abs_active: Option<VariableInfo>,
-    rpm: Option<VariableInfo>,
-    lat_accel: Option<VariableInfo>,
-    long_accel: Option<VariableInfo>,
-    yaw_rate: Option<VariableInfo>,
-    lf_temp: Option<VariableInfo>,
-    rf_temp: Option<VariableInfo>,
-    lr_temp: Option<VariableInfo>,
-    rr_temp: Option<VariableInfo>,
-    lf_pressure: Option<VariableInfo>,
-    rf_pressure: Option<VariableInfo>,
-    lr_pressure: Option<VariableInfo>,
-    rr_pressure: Option<VariableInfo>,
+    lap_last_lap_time: Option<VarHeader>,
+    delta_best_ok: Option<VarHeader>,
+    delta_session_best_ok: Option<VarHeader>,
+    lat: Option<VarHeader>,
+    lon: Option<VarHeader>,
+    throttle_raw: Option<VarHeader>,
+    brake_raw: Option<VarHeader>,
+    clutch: Option<VarHeader>,
+    clutch_raw: Option<VarHeader>,
+    handbrake_raw: Option<VarHeader>,
+    abs_active: Option<VarHeader>,
+    rpm: Option<VarHeader>,
+    lat_accel: Option<VarHeader>,
+    long_accel: Option<VarHeader>,
+    yaw_rate: Option<VarHeader>,
+    lf_temp: Option<VarHeader>,
+    rf_temp: Option<VarHeader>,
+    lr_temp: Option<VarHeader>,
+    rr_temp: Option<VarHeader>,
+    lf_pressure: Option<VarHeader>,
+    rf_pressure: Option<VarHeader>,
+    lr_pressure: Option<VarHeader>,
+    rr_pressure: Option<VarHeader>,
 }
 
 impl FastFrameExtractor {
-    pub fn from_schema(schema: &VariableSchema) -> Result<Self> {
-        fn req(schema: &VariableSchema, name: &str) -> Result<VariableInfo> {
-            schema
-                .get_variable(name)
+    pub fn from_ibt(ibt: &RawIbt) -> Result<Self> {
+        fn req(ibt: &RawIbt, name: &str) -> Result<VarHeader> {
+            ibt.var(name)
                 .cloned()
                 .with_context(|| format!("telemetry variable '{name}' not found in IBT"))
         }
 
-        fn tire_temp(schema: &VariableSchema, mid: &str, carcass: &str) -> Option<VariableInfo> {
-            schema
-                .get_variable(mid)
-                .or_else(|| schema.get_variable(carcass))
-                .cloned()
+        fn tire_temp(ibt: &RawIbt, mid: &str, carcass: &str) -> Option<VarHeader> {
+            ibt.var(mid).or_else(|| ibt.var(carcass)).cloned()
         }
 
-        fn tire_pressure(schema: &VariableSchema, cold: &str, hot: &str) -> Option<VariableInfo> {
-            schema
-                .get_variable(cold)
-                .or_else(|| schema.get_variable(hot))
-                .cloned()
+        fn tire_pressure(ibt: &RawIbt, cold: &str, hot: &str) -> Option<VarHeader> {
+            ibt.var(cold).or_else(|| ibt.var(hot)).cloned()
         }
 
         Ok(Self {
-            session_num: schema.get_variable("SessionNum").cloned(),
-            lap: req(schema, "Lap")?,
-            lap_dist_pct: req(schema, "LapDistPct")?,
-            speed: req(schema, "Speed")?,
-            throttle: req(schema, "Throttle")?,
-            brake: req(schema, "Brake")?,
-            steering: req(schema, "SteeringWheelAngle")?,
-            gear: req(schema, "Gear")?,
-            fuel_level: req(schema, "FuelLevel")?,
-            on_pit_road: req(schema, "OnPitRoad")?,
-            session_time: req(schema, "SessionTime")?,
-            lap_last_lap_time: schema.get_variable("LapLastLapTime").cloned(),
-            delta_best_ok: schema.get_variable("LapDeltaToBestLap_OK").cloned(),
-            delta_session_best_ok: schema.get_variable("LapDeltaToSessionBestLap_OK").cloned(),
-            lat: schema.get_variable("Lat").cloned(),
-            lon: schema.get_variable("Lon").cloned(),
-            throttle_raw: schema.get_variable("ThrottleRaw").cloned(),
-            brake_raw: schema.get_variable("BrakeRaw").cloned(),
-            clutch: schema.get_variable("Clutch").cloned(),
-            clutch_raw: schema.get_variable("ClutchRaw").cloned(),
-            handbrake_raw: schema.get_variable("HandbrakeRaw").cloned(),
-            abs_active: schema.get_variable("BrakeABSactive").cloned(),
-            rpm: schema.get_variable("RPM").cloned(),
-            lat_accel: schema.get_variable("LatAccel").cloned(),
-            long_accel: schema.get_variable("LongAccel").cloned(),
-            yaw_rate: schema.get_variable("YawRate").cloned(),
-            lf_temp: tire_temp(schema, "LFtempM", "LFtempCM"),
-            rf_temp: tire_temp(schema, "RFtempM", "RFtempCM"),
-            lr_temp: tire_temp(schema, "LRtempM", "LRtempCM"),
-            rr_temp: tire_temp(schema, "RRtempM", "RRtempCM"),
+            session_num: ibt.var("SessionNum").cloned(),
+            lap: req(ibt, "Lap")?,
+            lap_dist_pct: req(ibt, "LapDistPct")?,
+            speed: req(ibt, "Speed")?,
+            throttle: req(ibt, "Throttle")?,
+            brake: req(ibt, "Brake")?,
+            steering: req(ibt, "SteeringWheelAngle")?,
+            gear: req(ibt, "Gear")?,
+            fuel_level: req(ibt, "FuelLevel")?,
+            on_pit_road: req(ibt, "OnPitRoad")?,
+            session_time: req(ibt, "SessionTime")?,
+            lap_last_lap_time: ibt.var("LapLastLapTime").cloned(),
+            delta_best_ok: ibt.var("LapDeltaToBestLap_OK").cloned(),
+            delta_session_best_ok: ibt.var("LapDeltaToSessionBestLap_OK").cloned(),
+            lat: ibt.var("Lat").cloned(),
+            lon: ibt.var("Lon").cloned(),
+            throttle_raw: ibt.var("ThrottleRaw").cloned(),
+            brake_raw: ibt.var("BrakeRaw").cloned(),
+            clutch: ibt.var("Clutch").cloned(),
+            clutch_raw: ibt.var("ClutchRaw").cloned(),
+            handbrake_raw: ibt.var("HandbrakeRaw").cloned(),
+            abs_active: ibt.var("BrakeABSactive").cloned(),
+            rpm: ibt.var("RPM").cloned(),
+            lat_accel: ibt.var("LatAccel").cloned(),
+            long_accel: ibt.var("LongAccel").cloned(),
+            yaw_rate: ibt.var("YawRate").cloned(),
+            lf_temp: tire_temp(ibt, "LFtempM", "LFtempCM"),
+            rf_temp: tire_temp(ibt, "RFtempM", "RFtempCM"),
+            lr_temp: tire_temp(ibt, "LRtempM", "LRtempCM"),
+            rr_temp: tire_temp(ibt, "RRtempM", "RRtempCM"),
             // Cold preferred, then hot / carcass-style fallbacks used by some cars.
-            lf_pressure: tire_pressure(schema, "LFcoldPressure", "LFpressure"),
-            rf_pressure: tire_pressure(schema, "RFcoldPressure", "RFpressure"),
-            lr_pressure: tire_pressure(schema, "LRcoldPressure", "LRpressure"),
-            rr_pressure: tire_pressure(schema, "RRcoldPressure", "RRpressure"),
+            lf_pressure: tire_pressure(ibt, "LFcoldPressure", "LFpressure"),
+            rf_pressure: tire_pressure(ibt, "RFcoldPressure", "RFpressure"),
+            lr_pressure: tire_pressure(ibt, "LRcoldPressure", "LRpressure"),
+            rr_pressure: tire_pressure(ibt, "RRcoldPressure", "RRpressure"),
         })
     }
 
@@ -169,22 +163,26 @@ impl FastFrameExtractor {
     }
 }
 
+// Each value is decoded by the type its header declares, then converted to the
+// number wanted. Only a value that cannot be that number (a float asked for as
+// an integer or flag) falls back to 0 / false.
+
 #[inline]
-fn read_f32(data: &[u8], info: &VariableInfo) -> f32 {
-    f32::from_bytes(data, info).unwrap_or(0.0)
+fn read_f32(data: &[u8], info: &VarHeader) -> f32 {
+    info.f32(data).unwrap_or(0.0)
 }
 
 #[inline]
-fn read_f64(data: &[u8], info: &VariableInfo) -> f64 {
-    f64::from_bytes(data, info).unwrap_or(0.0)
+fn read_f64(data: &[u8], info: &VarHeader) -> f64 {
+    info.f64(data).unwrap_or(0.0)
 }
 
 #[inline]
-fn read_i32(data: &[u8], info: &VariableInfo) -> i32 {
-    i32::from_bytes(data, info).unwrap_or(0)
+fn read_i32(data: &[u8], info: &VarHeader) -> i32 {
+    info.i32(data).unwrap_or(0)
 }
 
 #[inline]
-fn read_bool(data: &[u8], info: &VariableInfo) -> bool {
-    bool::from_bytes(data, info).unwrap_or(false)
+fn read_bool(data: &[u8], info: &VarHeader) -> bool {
+    info.bool(data).unwrap_or(false)
 }

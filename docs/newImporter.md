@@ -3,14 +3,21 @@
 `crates/race-refinery-ingest/src/ibt_importer_raw.rs` reads iRacing IBT telemetry files using
 only the Rust standard library. It does not use the `pitwall` crate and adds no dependency.
 
-**Status:** the module is built and tested, but nothing calls it yet. `ibt_importer.rs`,
-`frame_extractor.rs` and `traffic_sampler.rs` still read IBT files through `pitwall`.
+**Status:** this is the IBT reader the import uses. `ibt_importer.rs` opens files with
+`RawIbt::open` and walks `ibt.frames()`; `FastFrameExtractor::from_ibt` and
+`TrafficSampler::from_ibt` look their channels up with `ibt.var(..)` and read them with `.f32()`,
+`.f64()`, `.i32()` and `.bool()`. The `probe_pedals` and `probe_tire_temps` examples in
+`src-tauri/examples` use it too.
+
+The session YAML is read by `session_yaml.rs` (see "Session YAML" below), so the ingest crate
+no longer depends on `pitwall`. Only live telemetry from shared memory (`race-refinery-live`)
+still uses it.
 
 ## Why it exists
 
 `pitwall` decodes a value only when the type asked for matches the type the file declares
-exactly; otherwise it returns an error. `frame_extractor.rs` turns every such error into `0`
-(`unwrap_or(0.0)`), so a channel read with the wrong width is silently zero on every frame.
+exactly; otherwise it returns an error. The old `frame_extractor.rs` turned every such error into
+`0` (`unwrap_or(0.0)`), so a channel read with the wrong width was silently zero on every frame.
 
 This reader decodes each value by the type its header declares, then converts it to the number
 the caller asks for:
@@ -89,8 +96,8 @@ speed.count;       // more than 1 for per-car arrays
 for v in ibt.vars() { /* every channel, in header order */ }
 ```
 
-Look each channel up once, before the record loop, and keep the `&VarHeader`. That matches how
-`FastFrameExtractor::from_schema` works today.
+Look each channel up once, before the record loop, and keep the `VarHeader`, as
+`FastFrameExtractor::from_ibt` does.
 
 ### Records
 
@@ -128,6 +135,32 @@ The YAML comes back as stored, in Windows-1252, without trailing NULs. Decode it
 importer's existing Windows-1252 decoder, not as UTF-8, or track names such as "Autódromo" lose
 their accents.
 
+## Session YAML (`session_yaml`)
+
+`crates/race-refinery-ingest/src/session_yaml.rs` reads the decoded session YAML, also using only
+`std`. `SessionYaml::parse(&yaml)` returns the fields the importer uses:
+
+| Field                | From                                                      |
+|----------------------|-----------------------------------------------------------|
+| `track_display_name` | `WeekendInfo.TrackDisplayName`                            |
+| `track_config_name`  | `WeekendInfo.TrackConfigName` (`None` when empty)         |
+| `sessions`           | `SessionInfo.Sessions[]`: `SessionNum`, `SessionType`, `SessionName` |
+| `driver_car_idx`     | `DriverInfo.DriverCarIdx`                                 |
+| `drivers`            | `DriverInfo.Drivers[]`: `CarIdx`, `CarScreenName`, `CarPath` |
+| `sectors`            | `SplitTimeInfo.Sectors[]`: `SectorNum`, `SectorStartPct`  |
+
+It is not a general YAML parser. It reads iRacing's layout: indented `Key: value` lines, nested
+maps under a `Key:` line, and lists of maps whose items start with `- ` (at the key's column or
+deeper). iRacing writes free-text values such as `TeamName`, `UserName` and `CarDesignStr`
+without quotes, so a value like `Team: "Fast" & Co` or `,ff0000` is not valid YAML and breaks a
+general parser. Here a value is everything after the first `": "` to the end of the line, taken
+verbatim (one pair of surrounding quotes is removed), so it cannot change the structure.
+
+Parsing fails only when there is no `WeekendInfo` section. A list entry without its number
+(`SessionNum`, `CarIdx`, `SectorNum`) is left out, and lines that fit nowhere are skipped. Empty
+names are `None`, so the car name falls back from `CarScreenName` to `CarPath`, and a session
+label from `SessionName` to `SessionType`.
+
 ## Example
 
 ```rust
@@ -156,24 +189,18 @@ fn lap_positions(path: &std::path::Path) -> anyhow::Result<Vec<(f64, f64, bool)>
 
 (`.context` needs `use anyhow::Context;`.)
 
-## Known problems in `frame_extractor.rs`
+## How the import reads channels
 
-The extractor reads every channel with a fixed reader (`read_f32`, `read_i8` and so on) and turns
-any type mismatch into 0. That behaviour comes from `pitwall`'s source. The iRacing types below
-are expected values and have **not** yet been checked against a real IBT; use `ibt.vars()` to
-confirm them.
+`frame_extractor.rs` keeps its small `read_f32` / `read_f64` / `read_i32` / `read_bool` helpers,
+now thin wrappers over `.f32()`, `.f64()`, `.i32()` and `.bool()`. Each value is decoded by its
+declared type before it is converted, so a `double` such as `SessionTime`, `Lat` or `Lon` keeps its
+full precision, and a `float` read as `f64` (or an `int` read as `f32`) is widened, not zeroed.
+The helpers fall back to 0 or `false` only when the stored type cannot give the number asked for:
+a `float` or `double` asked for as an integer or a flag.
 
-- **Always 0, read with `read_i8`:** every channel read this way, including the tire-set counts,
-  `PlayerTrackSurface` and `SessionFlags`. IBT files store these as `int` or `bitField`, never
-  `char`, and `pitwall` maps an IBT `bitField` to `Int32`.
-- **Always 0, `double` read as `float`:** `Lat`, `Lon` and `SessionTime`. `main` read
-  `SessionTime` with `read_f64`.
-- **Always 0, `bool` read as `float`:** `LapDeltaToBestLapOk`.
-- **Fails every import:** the required channel `SessionNumber` is expected to be named
-  `SessionNum` in iRacing. If so, `from_schema` fails with "telemetry variable not found".
-
-Moving the importer and both extractors to this reader, reading each channel with `.f64()`,
-`.i32()` or `.bool()`, removes this whole class of error.
+`traffic_sampler.rs` reads the per-car arrays (`CarIdxLapDistPct`, `CarIdxOnPitRoad`) element by
+element with `value_at`. If any element is missing or has the wrong type, the whole array is
+treated as absent for that frame, so it is skipped rather than read as zeros.
 
 ## Tests
 
@@ -195,23 +222,33 @@ Run them with:
 cargo test -p race-refinery-ingest --lib ibt_importer_raw -q
 ```
 
-`crates/race-refinery-ingest/tests/ibt_importer_raw.rs` checks the reader against a real IBT. No
-IBT is checked in, so it reads the file named by the `RACE_REFINERY_TEST_IBT` environment variable
-and skips when that is not set. It prints the header, every channel with its type, and the stored
-type of each channel `FastFrameExtractor` reads, and checks that `SessionTime` never goes back and
-`LapDistPct` stays in range:
+`session_yaml`'s unit tests parse a block shaped like iRacing's, with nested result lists,
+unquoted values containing `: `, quotes and leading commas, empty values, CRLF line endings,
+entries missing their number and stray lines:
 
 ```
-$env:RACE_REFINERY_TEST_IBT = "<path to an .ibt file>"
-cargo test -p race-refinery-ingest --test ibt_importer_raw -- --nocapture
+cargo test -p race-refinery-ingest --lib session_yaml -q
 ```
 
-The crate builds only once `race-refinery-analysis` compiles again.
+To check both readers against real IBTs, run the ignored tests in `ibt_importer.rs`. They read up
+to 20 files from the local iRacing telemetry folder and print each file's track, car, session
+labels and sector count:
+
+```
+cargo test -p race-refinery-ingest --lib local_ibts -- --ignored --nocapture
+```
+
+Or run either probe example on one file:
+
+```
+cargo run -p race-refinery-desktop --example probe_pedals -- "<path to an .ibt file>"
+cargo run -p race-refinery-desktop --example probe_tire_temps -- "<path to an .ibt file>"
+```
 
 ## Not done yet
 
-- The importer, `FastFrameExtractor` and `TrafficSampler` have not been switched to this reader.
-- The reader has not been run on a real IBT file.
-- `docs/ANALYSIS.md` (the "Parse" row of its pipeline table) still names `pitwall` as the IBT
-  parser. Update it when the importer moves over. Live telemetry (`docs/LIVE_TELEMETRY.md`) reads
-  shared memory through `pitwall` and is not affected by this reader.
+- No automated test in CI runs the readers on a real IBT, because none is checked in. A planned
+  integration test, `crates/race-refinery-ingest/tests/ibt_importer_raw.rs`, would read the file
+  named by `RACE_REFINERY_TEST_IBT` and skip when that is not set; it has not been written.
+- Live telemetry (`docs/LIVE_TELEMETRY.md`) reads shared memory through `pitwall` and is not
+  affected by these readers.

@@ -4,10 +4,8 @@
 //! (track, car, sectors, sub-session labels) from the YAML, streams frames through
 //! [`FastFrameExtractor`], and hands them to the pure analysis pipeline.
 
+use crate::session_yaml::SessionYaml;
 use anyhow::{Context, Result};
-use pitwall::ibt::IbtReader;
-use pitwall::schema::SessionInfoParser;
-use pitwall::SessionInfo;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -22,6 +20,7 @@ use race_refinery_analysis::{
 use race_refinery_telemetry::track_identity;
 
 use super::frame_extractor::FastFrameExtractor;
+use super::ibt_importer_raw::RawIbt;
 use super::traffic_sampler::TrafficSampler;
 
 pub struct ImportResult {
@@ -83,9 +82,9 @@ pub fn parse_ibt_file_fast(
     report_progress(&progress, 2.0, "Opening IBT file...");
 
     let open_start = Instant::now();
-    let mut reader = IbtReader::open(path).context("open IBT with IbtReader")?;
-    let total_frames = reader.total_frames();
-    let tick_rate = reader.tick_rate();
+    let ibt = RawIbt::open(path).with_context(|| format!("open IBT {}", path.display()))?;
+    let total_frames = ibt.frame_count();
+    let tick_rate = ibt.tick_rate();
     info!(
         "Opened IBT in {} ms — {} frames at {:.0} Hz (~{:.1} min session)",
         open_start.elapsed().as_millis(),
@@ -96,7 +95,7 @@ pub fn parse_ibt_file_fast(
 
     report_progress(&progress, 5.0, format!("Reading {total_frames} frames..."));
 
-    let session_info = parse_session_info(&reader, path)?;
+    let session_info = parse_session_yaml(ibt.session_info_bytes())?;
     let meta = SessionMeta {
         track: session_track(&session_info),
         car: extract_car_name(&session_info),
@@ -105,14 +104,14 @@ pub fn parse_ibt_file_fast(
         session_labels: build_session_labels(&session_info),
     };
 
-    let extractor = FastFrameExtractor::from_schema(reader.variables())?;
-    let mut traffic = TrafficSampler::from_schema(reader.variables());
+    let extractor = FastFrameExtractor::from_ibt(&ibt)?;
+    let mut traffic = TrafficSampler::from_ibt(&ibt);
 
     let read_start = Instant::now();
     let mut frames = Vec::with_capacity(total_frames);
     let progress_interval = (total_frames / 20).max(1000);
 
-    while let Some((frame_data, _, _)) = reader.read_next_frame()? {
+    for frame_data in ibt.frames() {
         let idx = frames.len();
         if idx > 0 && idx % progress_interval == 0 {
             let pct = 5.0 + (idx as f64 / total_frames as f64) * 60.0;
@@ -122,8 +121,8 @@ pub fn parse_ibt_file_fast(
                 format!("Reading frames... {idx}/{total_frames}"),
             );
         }
-        traffic.observe(&frame_data);
-        frames.push(extractor.extract(&frame_data));
+        traffic.observe(frame_data);
+        frames.push(extractor.extract(frame_data));
     }
     info!(
         "Read {} telemetry frames in {} ms",
@@ -169,19 +168,6 @@ pub fn parse_ibt_file_fast(
     Ok((analyzed, hash, elapsed_ms))
 }
 
-fn parse_session_info(reader: &IbtReader, path: &Path) -> Result<SessionInfo> {
-    // iRacing writes this block as Windows-1252. Pitwall's readers decode it with
-    // `from_utf8_lossy`, which turns ó and é into U+FFFD.
-    let header = reader.header();
-    let mut file = std::fs::File::open(path)
-        .with_context(|| format!("re-open IBT for session YAML: {}", path.display()))?;
-    read_session_info(
-        &mut file,
-        header.session_info_offset,
-        header.session_info_len,
-    )
-}
-
 /// Track identity (with layout) of an IBT, read without loading its telemetry.
 pub fn read_ibt_track(path: &Path) -> Result<String> {
     // `irsdk_header`: sessionInfoLen is the fifth i32, sessionInfoOffset the sixth.
@@ -197,15 +183,11 @@ pub fn read_ibt_track(path: &Path) -> Result<String> {
     Ok(track)
 }
 
-fn session_track(info: &SessionInfo) -> String {
-    let weekend = &info.weekend_info;
-    track_identity(
-        &weekend.track_display_name,
-        weekend.track_config_name.as_deref(),
-    )
+fn session_track(info: &SessionYaml) -> String {
+    track_identity(&info.track_display_name, info.track_config_name.as_deref())
 }
 
-fn read_session_info(file: &mut std::fs::File, offset: i32, len: i32) -> Result<SessionInfo> {
+fn read_session_info(file: &mut std::fs::File, offset: i32, len: i32) -> Result<SessionYaml> {
     if offset < 0 || len <= 0 {
         anyhow::bail!("IBT contains no session info block");
     }
@@ -216,13 +198,17 @@ fn read_session_info(file: &mut std::fs::File, offset: i32, len: i32) -> Result<
     file.seek(SeekFrom::Start(offset))?;
     let mut data = vec![0u8; len as usize];
     file.read_exact(&mut data)?;
-    let yaml = decode_iracing_text(&data);
+    parse_session_yaml(&data)
+}
+
+/// Parse the session YAML block. iRacing writes it as Windows-1252, so it is
+/// decoded here rather than as UTF-8, which would turn ó and é into U+FFFD.
+fn parse_session_yaml(data: &[u8]) -> Result<SessionYaml> {
+    let yaml = decode_iracing_text(data);
     if yaml.trim().is_empty() {
         anyhow::bail!("IBT session info block is empty");
     }
-    SessionInfoParser::new()
-        .parse(&yaml)
-        .context("parse session info")
+    SessionYaml::parse(&yaml).context("parse session info")
 }
 
 /// UTF-8 when the bytes are valid UTF-8; otherwise Windows-1252.
@@ -341,7 +327,7 @@ fn cache_track_map(session: &AnalyzedSession) {
 }
 
 /// Fast dedup key from path + size + mtime (not a content SHA-256 of the IBT bytes).
-/// Avoids reading the entire IBT twice (`IbtReader` already loads it).
+/// Avoids reading the entire IBT twice (`RawIbt` already loads it).
 pub fn file_identity_hash(path: &Path) -> Result<String> {
     let meta = std::fs::metadata(path).with_context(|| format!("stat {}", path.display()))?;
     let modified = meta
@@ -363,60 +349,34 @@ pub fn hash_file(path: &Path) -> Result<String> {
     file_identity_hash(path)
 }
 
-fn build_session_labels(session: &SessionInfo) -> HashMap<i32, String> {
+fn build_session_labels(session: &SessionYaml) -> HashMap<i32, String> {
     session
-        .session_info
         .sessions
         .iter()
         .map(|s| {
             let label = s
                 .session_name
-                .as_ref()
-                .filter(|name| !name.is_empty())
-                .cloned()
+                .clone()
                 .unwrap_or_else(|| s.session_type.clone());
             (s.session_num, label)
         })
         .collect()
 }
 
-fn extract_car_name(session: &SessionInfo) -> String {
-    if let Some(driver_info) = &session.driver_info {
-        let car_idx = driver_info.driver_car_idx.unwrap_or(-1);
-        if let Some(drivers) = &driver_info.drivers {
-            for driver in drivers {
-                if driver.car_idx == car_idx {
-                    return driver
-                        .car_screen_name
-                        .clone()
-                        .or_else(|| driver.car_path.clone())
-                        .unwrap_or_else(|| "Unknown Car".into());
-                }
-            }
-        }
-    }
-    "Unknown Car".into()
+fn extract_car_name(session: &SessionYaml) -> String {
+    let car_idx = session.driver_car_idx.unwrap_or(-1);
+    session
+        .drivers
+        .iter()
+        .find(|d| d.car_idx == car_idx)
+        .and_then(|d| d.car_screen_name.clone().or_else(|| d.car_path.clone()))
+        .unwrap_or_else(|| "Unknown Car".into())
 }
 
 /// Sector split lines from the session YAML. Empty when the file provides none —
 /// we do not invent equal-thirds boundaries.
-fn extract_sectors(session: &SessionInfo) -> Vec<SectorBoundary> {
-    let Some(split) = &session.split_time_info else {
-        return Vec::new();
-    };
-    let Some(sectors) = &split.sectors else {
-        return Vec::new();
-    };
-
-    sectors
-        .iter()
-        .filter_map(|s| {
-            Some(SectorBoundary {
-                sector_num: s.sector_num?,
-                start_pct: s.sector_start_pct?,
-            })
-        })
-        .collect()
+fn extract_sectors(session: &SessionYaml) -> Vec<SectorBoundary> {
+    session.sectors.clone()
 }
 
 fn extract_session_date(path: &Path) -> String {
@@ -482,6 +442,26 @@ mod tests {
         let dir = crate::default_telemetry_dir();
         for path in super::scan_ibt_files(&dir).unwrap().iter().take(20) {
             println!("{:?}", super::read_ibt_track(path).unwrap());
+        }
+    }
+
+    /// Needs local IBTs: `cargo test -p race-refinery-ingest -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "reads the local telemetry folder"]
+    fn local_ibts_report_their_session_info() {
+        let dir = crate::default_telemetry_dir();
+        for path in super::scan_ibt_files(&dir).unwrap().iter().take(20) {
+            let ibt = crate::ibt_importer_raw::RawIbt::open(path).unwrap();
+            let info = super::parse_session_yaml(ibt.session_info_bytes()).unwrap();
+            let mut labels: Vec<_> = super::build_session_labels(&info).into_iter().collect();
+            labels.sort();
+            println!(
+                "{:?} | {:?} | sessions {:?} | {} sectors",
+                super::session_track(&info),
+                super::extract_car_name(&info),
+                labels,
+                info.sectors.len()
+            );
         }
     }
 

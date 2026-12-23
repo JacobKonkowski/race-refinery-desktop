@@ -3239,7 +3239,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "parking_lot",
- "pitwall",
  "race-refinery-analysis",
  "race-refinery-audio",
  "race-refinery-ingest",
@@ -3273,7 +3272,6 @@ dependencies = [
  "dirs 6.0.0",
  "notify",
  "parking_lot",
- "pitwall",
  "race-refinery-analysis",
  "race-refinery-storage",
  "race-refinery-telemetry",
