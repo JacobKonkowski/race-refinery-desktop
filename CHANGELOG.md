@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Settings are saved atomically; a damaged file no longer resets every setting.
 - MCP `corner_consistency` ignores repeated laps and accepts at most 100.
 - VR: OpenXR layer state is per instance, widget opacity works, and the HUD server no longer allows other web pages to read telemetry.
+- VR: the coach panel no longer shows "CLEAR", and traffic labels (car left / right, three wide) take the place of fuel and speed at the bottom instead of being drawn over them.
 - Voice Studio cancels a held recording when the window loses focus.
 
 ## [0.1.0] - 2026-09-09
