@@ -3,7 +3,7 @@
 ## Prerequisites
 
 1. **Rust** 1.89+ (`rustup`)
-2. **Node.js** 18+
+2. **Node.js** 20.19+ or 22.12+
 3. **iRacing** with disk + memory telemetry enabled
 4. Optional: an OpenXR VR runtime for the in-headset HUD
 

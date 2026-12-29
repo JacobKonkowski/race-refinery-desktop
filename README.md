@@ -23,7 +23,7 @@ npm run tauri dev
 | Requirement | Notes |
 |-------------|-------|
 | [Rust](https://rustup.rs/) 1.89+ | Required by the `pitwall` crate |
-| [Node.js](https://nodejs.org/) 18+ | Frontend build and Tauri CLI |
+| [Node.js](https://nodejs.org/) 20.19+ or 22.12+ | Frontend build and Tauri CLI |
 | iRacing | Disk telemetry for IBT import; shared memory for live monitor |
 | OpenXR VR runtime (optional) | In-headset HUD via Race Refinery’s OpenXR API layer |
 
