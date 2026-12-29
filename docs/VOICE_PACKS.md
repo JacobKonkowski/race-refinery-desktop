@@ -10,7 +10,7 @@ The phrase registry ([`phrases.txt`](../crates/race-refinery-audio/src/phrases.t
 
 | Tier | Clips | What it unlocks |
 |------|-------|-----------------|
-| **Spotter** | 38 stand-alone lines: session intro, flags, traffic (car left / right, three wide, clear), gap trends, race clock, pits open, incident, hot tyres, invalid lap, stock fuel calls | Every safety and traffic call. Record this first. |
+| **Spotter** | 42 stand-alone lines: session intro, flags, traffic (car left / right, three wide, clear), gap trends, race clock, pits open, incident, hot tyres, invalid lap, stock fuel calls | Every safety and traffic call. Record this first. |
 | **Engineer** | Numbers `n0`–`n20` plus `n30`…`n90`, glue words (`point`, `minute`, `seconds`, `faster`, `liters`, `laps`, …), and pace / gap / position intros | Lap and sector times, deltas, gaps, positions, fuel counts, incident counts |
 
 A pack with only the Spotter tier is fully usable: callouts that need Engineer clips are skipped, never read out by a robot voice. Numbers 21–99 are spoken as tens + ones (29 = "twenty" + "nine") and 100+ digit by digit, so the 28 number clips (`n0`–`n20` and `n30`…`n90`) cover every value.

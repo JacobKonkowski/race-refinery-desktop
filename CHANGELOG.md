@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Session picker** (Ctrl+K) on every page, and comparison against your all-time best from another session.
 - **Overlays page** with a drag-to-place monitor layout editor.
 - **Puck**, a second built-in coach voice, read-only and selectable in Settings → Audio coach like any other pack.
+- **Penalty flag callouts**: the coach now calls the meatball ("Meatball flag. Pit for repairs."), a disqualification ("Disqualified.") and the furled black flag ("Black flag warning."). With the debris line below that makes four new clips, `flag_debris`, `flag_meatball`, `flag_disqualified` and `flag_black_warning`, in both built-in voices; a pack you recorded shows them as missing in Voice Studio and stays silent for those flags until you record them.
 
 ### Changed
 
@@ -41,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Re-import is all-or-nothing and keeps the session's laps in saved sets.
 - Files picked in the import dialog can be outside the telemetry folder.
 - Coach: fuel use per lap is measured at the line, and a flag is announced again after it clears.
+- Coach: the debris flag was called as "Black flag" and a real black flag was not called at all. Debris now says "Debris on track." and the black flag says "Black flag."
+- Coach: when two flags showed at the same time, only one was called. Both are now called, one after the other, if the second is still showing.
 - Voice pack manifests cannot point outside the pack folder.
 - Live: sectors are only timed when their start was seen, speed is in km/h, and stopping clears the page.
 - Live: the first and last sector of a lap are timed from where the car crosses the line, not the next 10 Hz frame, so they are right to a few milliseconds and the sectors add up to the lap time.
@@ -48,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Settings are saved atomically; a damaged file no longer resets every setting.
 - MCP `corner_consistency` ignores repeated laps and accepts at most 100.
 - VR: OpenXR layer state is per instance, widget opacity works, and the HUD server no longer allows other web pages to read telemetry.
+- VR: the coach panel no longer shows "CLEAR", and traffic labels (car left / right, three wide) take the place of fuel and speed at the bottom instead of being drawn over them.
 - Voice Studio cancels a held recording when the window loses focus.
 
 ## [0.1.0] - 2026-09-09

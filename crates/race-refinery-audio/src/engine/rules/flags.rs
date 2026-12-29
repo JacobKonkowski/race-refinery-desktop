@@ -12,8 +12,14 @@ use super::super::rule::Rule;
 
 const FLAG_DEBOUNCE: Duration = Duration::from_millis(800);
 
+const YELLOWS: u32 = flags::YELLOW | flags::YELLOW_WAVING;
+const GREENS: u32 = flags::GREEN | flags::GREEN_HELD;
+
 pub struct FlagsRule {
+    /// Flags already said (or showing at the baseline) that have not cleared since.
     last_flags: u32,
+    /// The flag last offered as a candidate, with the flags its line already covers.
+    offered: u32,
     baseline_set: bool,
     last_flag_spoken: Option<Instant>,
 }
@@ -22,6 +28,7 @@ impl FlagsRule {
     pub fn new() -> Self {
         Self {
             last_flags: 0,
+            offered: 0,
             baseline_set: false,
             last_flag_spoken: None,
         }
@@ -64,26 +71,43 @@ impl Rule for FlagsRule {
         let newly_set = |mask: u32| (cur & mask) != 0 && (self.last_flags & mask) == 0;
 
         let alert = if newly_set(flags::RED) {
-            Some((SpeechPriority::CRITICAL, "flag_red"))
+            Some((SpeechPriority::CRITICAL, "flag_red", flags::RED))
         } else if newly_set(flags::CHECKERED) {
-            Some((SpeechPriority::CRITICAL, "flag_checkered"))
+            Some((SpeechPriority::CRITICAL, "flag_checkered", flags::CHECKERED))
+        } else if newly_set(flags::DISQUALIFY) {
+            Some((
+                SpeechPriority::CRITICAL,
+                "flag_disqualified",
+                flags::DISQUALIFY | flags::BLACK | flags::FURLED,
+            ))
         } else if newly_set(flags::BLACK) {
-            Some((SpeechPriority::CRITICAL, "flag_black"))
+            Some((
+                SpeechPriority::CRITICAL,
+                "flag_black",
+                flags::BLACK | flags::FURLED,
+            ))
+        } else if newly_set(flags::REPAIR) {
+            Some((SpeechPriority::CRITICAL, "flag_meatball", flags::REPAIR))
         } else if newly_set(flags::YELLOW_WAVING) {
-            Some((SpeechPriority::SAFETY, "flag_yellow_waving"))
+            Some((SpeechPriority::SAFETY, "flag_yellow_waving", YELLOWS))
         } else if newly_set(flags::YELLOW) {
-            Some((SpeechPriority::SAFETY, "flag_yellow"))
+            Some((SpeechPriority::SAFETY, "flag_yellow", YELLOWS))
+        } else if newly_set(flags::FURLED) {
+            Some((SpeechPriority::SAFETY, "flag_black_warning", flags::FURLED))
+        } else if newly_set(flags::DEBRIS) {
+            Some((SpeechPriority::SAFETY, "flag_debris", flags::DEBRIS))
         } else if newly_set(flags::BLUE) {
-            Some((SpeechPriority::SAFETY, "flag_blue"))
+            Some((SpeechPriority::SAFETY, "flag_blue", flags::BLUE))
         } else if newly_set(flags::GREEN) || newly_set(flags::GREEN_HELD) {
-            Some((SpeechPriority::SAFETY, "flag_green"))
+            Some((SpeechPriority::SAFETY, "flag_green", GREENS))
         } else if newly_set(flags::WHITE) {
-            Some((SpeechPriority::SAFETY, "flag_white"))
+            Some((SpeechPriority::SAFETY, "flag_white", flags::WHITE))
         } else {
             None
         };
 
-        if let Some((priority, clip)) = alert {
+        if let Some((priority, clip, covers)) = alert {
+            self.offered = covers;
             out.push(Candidate {
                 priority,
                 plan: wrap_with_radio(settings, SpeechPlan::clip(clip)),
@@ -94,13 +118,15 @@ impl Rule for FlagsRule {
 
     fn apply_mark(&mut self, ctx: &RaceContext<'_>, mark: &Mark) {
         if matches!(mark, Mark::Flags) {
-            self.last_flags = ctx.snap.session_flags;
+            // Only what was said: another flag showing now is offered after the debounce.
+            self.last_flags |= self.offered & ctx.snap.session_flags;
             self.last_flag_spoken = Some(Instant::now());
         }
     }
 
     fn on_session_reset(&mut self) {
         self.last_flags = 0;
+        self.offered = 0;
         self.baseline_set = false;
         self.last_flag_spoken = None;
     }
@@ -193,5 +219,146 @@ mod tests {
         rule.on_tick(&ctx1, &settings, &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].priority, SpeechPriority::CRITICAL);
+    }
+
+    fn clip_key(c: &Candidate) -> &str {
+        match &c.plan {
+            SpeechPlan::Clip(k) => k.as_str(),
+            other => panic!("not a single clip: {}", other.display_text()),
+        }
+    }
+
+    /// Feeds one tick per entry after a clear baseline, speaking whatever is offered and
+    /// skipping the debounce. Returns what each tick said.
+    fn spoken_per_tick(ticks: &[u32]) -> Vec<Option<(SpeechPriority, String)>> {
+        let settings = AppSettings {
+            audio_flags_enabled: true,
+            ..AppSettings::default()
+        };
+        let mut rule = FlagsRule::new();
+        let fuel = Vec::<f32>::new();
+        let (snap0, meta) = ctx_with_flags(0);
+        rule.before_tick(&RaceContext::new(&snap0, &meta, &fuel), &settings);
+        ticks
+            .iter()
+            .map(|flags| {
+                let (snap, meta) = ctx_with_flags(*flags);
+                let ctx = RaceContext::new(&snap, &meta, &fuel);
+                rule.before_tick(&ctx, &settings);
+                let mut out = Vec::new();
+                rule.on_tick(&ctx, &settings, &mut out);
+                assert!(out.len() <= 1);
+                let c = out.first()?;
+                rule.apply_mark(&ctx, &c.mark);
+                rule.last_flag_spoken = None; // skip the debounce
+                Some((c.priority, clip_key(c).to_string()))
+            })
+            .collect()
+    }
+
+    fn clips(ticks: &[u32]) -> Vec<Option<String>> {
+        spoken_per_tick(ticks)
+            .into_iter()
+            .map(|s| s.map(|(_, clip)| clip))
+            .collect()
+    }
+
+    fn said(clip: &str) -> Option<String> {
+        Some(clip.to_string())
+    }
+
+    #[test]
+    fn each_flag_alone_gives_its_clip_and_priority() {
+        // Raw SDK bits, so a wrong constant fails here.
+        for (bit, priority, clip) in [
+            (0x0000_0010, SpeechPriority::CRITICAL, "flag_red"),
+            (0x0000_0001, SpeechPriority::CRITICAL, "flag_checkered"),
+            (0x0002_0000, SpeechPriority::CRITICAL, "flag_disqualified"),
+            (0x0001_0000, SpeechPriority::CRITICAL, "flag_black"),
+            (0x0010_0000, SpeechPriority::CRITICAL, "flag_meatball"),
+            (0x0000_0100, SpeechPriority::SAFETY, "flag_yellow_waving"),
+            (0x0000_0008, SpeechPriority::SAFETY, "flag_yellow"),
+            (0x0008_0000, SpeechPriority::SAFETY, "flag_black_warning"),
+            (0x0000_0040, SpeechPriority::SAFETY, "flag_debris"),
+            (0x0000_0020, SpeechPriority::SAFETY, "flag_blue"),
+            (0x0000_0004, SpeechPriority::SAFETY, "flag_green"),
+            (0x0000_0400, SpeechPriority::SAFETY, "flag_green"),
+            (0x0000_0002, SpeechPriority::SAFETY, "flag_white"),
+        ] {
+            assert_eq!(
+                spoken_per_tick(&[bit, bit]),
+                [Some((priority, clip.to_string())), None],
+                "{bit:#010x}"
+            );
+            assert!(crate::phrases::phrase(clip).is_some(), "no phrase: {clip}");
+        }
+    }
+
+    #[test]
+    fn higher_flag_wins_on_the_same_tick() {
+        for (flags, clip) in [
+            (flags::BLACK | flags::DEBRIS, "flag_black"),
+            (flags::YELLOW | flags::DEBRIS, "flag_yellow"),
+            (flags::DISQUALIFY | flags::BLACK, "flag_disqualified"),
+        ] {
+            assert_eq!(clips(&[flags]), [said(clip)]);
+        }
+    }
+
+    #[test]
+    fn two_flags_at_once_are_both_spoken() {
+        let both = flags::BLACK | flags::REPAIR;
+        assert_eq!(
+            clips(&[both, both, both]),
+            [said("flag_black"), said("flag_meatball"), None]
+        );
+    }
+
+    #[test]
+    fn covered_flags_are_not_repeated() {
+        for (flags, clip) in [
+            (YELLOWS, "flag_yellow_waving"),
+            (
+                flags::DISQUALIFY | flags::BLACK | flags::FURLED,
+                "flag_disqualified",
+            ),
+            (flags::BLACK | flags::FURLED, "flag_black"),
+            (GREENS, "flag_green"),
+        ] {
+            assert_eq!(clips(&[flags, flags]), [said(clip), None]);
+        }
+    }
+
+    #[test]
+    fn second_flag_waits_for_the_debounce_and_is_dropped_if_it_clears() {
+        let settings = AppSettings {
+            audio_flags_enabled: true,
+            ..AppSettings::default()
+        };
+        let mut rule = FlagsRule::new();
+        let fuel = Vec::<f32>::new();
+        let both = flags::BLACK | flags::REPAIR;
+        let mut spoken = Vec::new();
+        for (flags, debounce_over) in [
+            (0, false),
+            (both, false),
+            (both, false),         // held back by the debounce
+            (flags::BLACK, false), // the meatball clears meanwhile
+            (flags::BLACK, true),
+        ] {
+            if debounce_over {
+                rule.last_flag_spoken = None;
+            }
+            let (snap, meta) = ctx_with_flags(flags);
+            let ctx = RaceContext::new(&snap, &meta, &fuel);
+            rule.before_tick(&ctx, &settings);
+            let mut out = Vec::new();
+            rule.on_tick(&ctx, &settings, &mut out);
+            if let Some(c) = out.first() {
+                rule.apply_mark(&ctx, &c.mark);
+            }
+            spoken.push(out.first().map(|c| clip_key(c).to_string()));
+        }
+        assert_eq!(spoken, [None, said("flag_black"), None, None, None]);
     }
 }
