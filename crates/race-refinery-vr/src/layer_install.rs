@@ -144,7 +144,7 @@ mod windows_impl {
             RegCreateKeyExW(
                 HKEY_CURRENT_USER,
                 PCWSTR(key.as_ptr()),
-                0,
+                Some(0),
                 PCWSTR::null(),
                 REG_OPTION_NON_VOLATILE,
                 access,
@@ -220,7 +220,7 @@ mod windows_impl {
                 RegEnumValueW(
                     hkey,
                     index,
-                    windows::core::PWSTR(name.as_mut_ptr()),
+                    Some(windows::core::PWSTR(name.as_mut_ptr())),
                     &mut name_len,
                     None,
                     None,
@@ -263,7 +263,7 @@ mod windows_impl {
             RegSetValueExW(
                 hkey,
                 PCWSTR(value.as_ptr()),
-                0,
+                Some(0),
                 REG_DWORD,
                 Some(data.as_slice()),
             )
@@ -291,7 +291,7 @@ mod windows_impl {
                 RegEnumValueW(
                     hkey,
                     index,
-                    windows::core::PWSTR(name.as_mut_ptr()),
+                    Some(windows::core::PWSTR(name.as_mut_ptr())),
                     &mut name_len,
                     None,
                     None,

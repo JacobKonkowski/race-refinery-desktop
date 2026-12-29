@@ -97,14 +97,14 @@ mod platform {
     use std::ffi::c_void;
     use std::time::Instant;
 
-    use windows::core::{IUnknown, Interface, GUID};
+    use windows::core::{IUnknown, Interface, BOOL, GUID};
     use windows::Win32::Devices::HumanInterfaceDevice::{
         DirectInput8Create, IDirectInput8W, IDirectInputDevice8W, DI8DEVCLASS_GAMECTRL,
         DIDATAFORMAT, DIDEVICEINSTANCEW, DIDFT_ANYINSTANCE, DIDFT_BUTTON, DIDF_ABSAXIS,
         DIEDFL_ATTACHEDONLY, DIENUM_CONTINUE, DIOBJECTDATAFORMAT, DIRECTINPUT_VERSION,
         DISCL_BACKGROUND, DISCL_NONEXCLUSIVE,
     };
-    use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND};
+    use windows::Win32::Foundation::{HINSTANCE, HWND};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
     const MAX_BUTTONS: usize = 128;
