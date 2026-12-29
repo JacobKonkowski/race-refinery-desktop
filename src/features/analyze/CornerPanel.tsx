@@ -7,7 +7,7 @@ import {
   Tooltip,
   XAxis,
   YAxis,
-  type TooltipProps,
+  type TooltipContentProps,
 } from "recharts";
 import { cornerConsistency } from "../../shared/api";
 import { describeCorner, evidenceFromComparison } from "../../shared/cornerText";
@@ -209,7 +209,10 @@ function Consistency({
         <>
           <div className="corner-scatter">
             <ResponsiveContainer width="100%" height="100%">
-              <ScatterChart margin={{ top: 8, right: 10, bottom: 0, left: -14 }}>
+              <ScatterChart
+                accessibilityLayer={false}
+                margin={{ top: 8, right: 10, bottom: 0, left: -14 }}
+              >
                 <XAxis
                   type="number"
                   dataKey="x"
@@ -250,7 +253,7 @@ function Consistency({
   );
 }
 
-function ScatterTip({ active, payload }: TooltipProps<number, string>) {
+function ScatterTip({ active, payload }: TooltipContentProps) {
   const d = payload?.[0]?.payload as ScatterDatum | undefined;
   if (!active || !d) return null;
   const brake =
