@@ -22,6 +22,10 @@ flag_white=White flag. Last lap.
 flag_checkered=Checkered flag.
 flag_red=Red flag.
 flag_black=Black flag.
+flag_debris=Debris on track.
+flag_meatball=Meatball flag. Pit for repairs.
+flag_disqualified=Disqualified.
+flag_black_warning=Black flag warning.
 
 [spotter traffic]
 pack_car_left=Car on your left.

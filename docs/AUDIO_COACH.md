@@ -82,8 +82,8 @@ At most **one alert per poll** (250 ms). Highest eligible priority wins; lower p
 
 | Priority | Category | Examples |
 |----------|----------|----------|
-| 1 | Critical | Red, checkered, black |
-| 2 | Safety | Yellow (incl. waving), green, blue, incidents |
+| 1 | Critical | Red, checkered, disqualified, black, meatball |
+| 2 | Safety | Yellow (incl. waving), black flag warning, debris, blue, green, white, incidents |
 | 3 | Pack | Car left/right, three-wide, two-wide (4 s cooldown) |
 | 4 | Race | Fuel-to-finish, low fuel, pit-this-lap |
 | 5 | Pace | Sector/lap summaries, gap summaries |
@@ -102,7 +102,7 @@ Per-category toggles in settings: pack, flags, incidents, fuel/race, gaps, pace,
 | Area | Triggers | Clips |
 |------|----------|-------|
 | Session intro | Telemetry connect | `intro_online` `intro_good_luck` |
-| Flags | `SessionFlags` edges | `flag_*` |
+| Flags | `SessionFlags` edges | `flag_*`, one per flag; see [Flags](#flags) |
 | Incidents | `PlayerCarMyIncidentCount` increase | `incident_intro` + count (+ `limit` + limit) |
 | Pack | `CarLeftRight` / `pack_state` | `pack_*` |
 | Sector complete | Sector boundary cross | `sector` + number + time, then one comparison with that sector's best (`pb_sector`, `pace_matching_best`, or delta + `off_best_sector`; nothing the first time through), then `pace_on_pb` only after `pb_sector` or a first pass, when the running lap is 50 ms or more up. The comparison is made, and the best moved, when the sector is driven, whether or not its callout is spoken: once per sector per lap, from the live list or, for any sector of the lap just ended not yet compared, from the snapshot's `finishedLap`. Of those found in `finishedLap` only the last sector is spoken, and only until that lap's lap callout is prepared or the next lap's first sector is done |
@@ -112,6 +112,30 @@ Per-category toggles in settings: pack, flags, incidents, fuel/race, gaps, pace,
 | Race clock | Time/lap milestones | `race_*` |
 | Pits open | `PitsOpen` edge | `pits_open` |
 | Position | Class position change at lap end | `position_up` / `position_down` + number |
+
+### Flags
+
+When several flags appear together, the one highest in this table is called first.
+
+| Flag | Line | Priority | Clip | Also covers |
+|------|------|----------|------|-------------|
+| Red | "Red flag." | Critical | `flag_red` | |
+| Checkered | "Checkered flag." | Critical | `flag_checkered` | |
+| Disqualified | "Disqualified." | Critical | `flag_disqualified` | Black, furled black |
+| Black | "Black flag." | Critical | `flag_black` | Furled black |
+| Meatball (repair) | "Meatball flag. Pit for repairs." | Critical | `flag_meatball` | |
+| Waving yellow | "Waving yellow." | Safety | `flag_yellow_waving` | Yellow |
+| Yellow | "Yellow. Caution." | Safety | `flag_yellow` | Waving yellow |
+| Furled black | "Black flag warning." | Safety | `flag_black_warning` | |
+| Debris | "Debris on track." | Safety | `flag_debris` | |
+| Blue | "Blue. Faster car." | Safety | `flag_blue` | |
+| Green, or green held | "Green flag. Go." | Safety | `flag_green` | The other green |
+| White | "White flag. Last lap." | Safety | `flag_white` | |
+
+Two flags showing together are both called: the second follows once 800 ms have passed since
+the first was called, if it is still showing. A flag the spoken line already covers (last
+column) is not called again. Each flag is called once until it clears. Flags already showing
+when the coach first sees a session are not called.
 
 Full phrase list with prompts: [`crates/race-refinery-audio/src/phrases.txt`](../crates/race-refinery-audio/src/phrases.txt).
 
