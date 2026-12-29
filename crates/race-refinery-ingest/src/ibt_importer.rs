@@ -336,13 +336,14 @@ pub fn file_identity_hash(path: &Path) -> Result<String> {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let digest = Sha256::digest(format!(
-        "{}:{}:{}",
-        path.to_string_lossy(),
-        meta.len(),
-        modified
-    ));
-    Ok(format!("{:x}", digest))
+    Ok(identity_hash(&path.to_string_lossy(), meta.len(), modified))
+}
+
+/// Lowercase hex SHA-256 of `path:size:mtime`. Stored with each session and compared on
+/// import, so the output for a given input must never change.
+fn identity_hash(path: &str, size: u64, modified_secs: u64) -> String {
+    let digest = Sha256::digest(format!("{path}:{size}:{modified_secs}"));
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub fn hash_file(path: &Path) -> Result<String> {
@@ -416,7 +417,7 @@ pub fn scan_ibt_files(dir: &Path) -> Result<Vec<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
-    use super::decode_iracing_text;
+    use super::{decode_iracing_text, identity_hash};
 
     const INTERLAGOS: &str = "Autódromo José Carlos Pace";
 
@@ -433,6 +434,16 @@ mod tests {
         }
         bytes.push(0);
         assert_eq!(decode_iracing_text(&bytes), INTERLAGOS);
+    }
+
+    /// Stored sessions are matched by this value. The expected hash includes bytes below 0x10,
+    /// so it also catches a lost leading zero in the hex text.
+    #[test]
+    fn identity_hash_is_stable() {
+        assert_eq!(
+            identity_hash(r"C:\telemetry\example.ibt", 1234, 1_700_000_000),
+            "2da8e4e904ab2f629bb99a8a0aaf9f648b605f30235a8e2df0c9f2c5f8bcca7f"
+        );
     }
 
     /// Needs local IBTs: `cargo test -p race-refinery-ingest -- --ignored --nocapture`.
