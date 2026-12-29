@@ -39,6 +39,87 @@ All values are little-endian.
 | `session_info_offset` | session YAML, `session_info_len` bytes, Windows-1252   |
 | `buf_offset`          | telemetry records, `buf_len` bytes each, one per tick  |
 
+The first two blocks have fixed positions. The header holds the offsets of everything else. The
+variable headers work like column definitions and each record like a row, so a channel is found by
+looking up its header, never at a hardcoded position:
+
+```
+buf_offset + record * buf_len + var.offset + element * type_size
+```
+
+The constants at the top of `ibt_importer_raw.rs` describe these blocks:
+
+| Constant              | Value | What it is                                                      |
+|-----------------------|-------|-----------------------------------------------------------------|
+| `HEADER_LEN`          | 112   | Size of `irsdk_header`, and so the offset of the sub-header     |
+| `DISK_SUB_HEADER_LEN` | 32    | Size of `irsdk_diskSubHeader`                                   |
+| `VAR_HEADER_LEN`      | 144   | Size of one `irsdk_varHeader`                                   |
+| `MAX_STRING`          | 32    | Width of a variable's name and unit (`IRSDK_MAX_STRING`)        |
+| `MAX_DESC`            | 64    | Width of a variable's description (`IRSDK_MAX_DESC`)            |
+| `MAX_VARS`            | 4096  | This reader's own safety limit, not part of the format          |
+
+### Main header (`HEADER_LEN`)
+
+Ten `i32` fields, 8 bytes of padding and four 16-byte buffer entries: 40 + 8 + 64 = 112.
+
+| Offset | Field               | Meaning                                                    |
+|--------|---------------------|------------------------------------------------------------|
+| 0      | `ver`               | Format version                                             |
+| 4      | `status`            | Connection status, mainly useful live                      |
+| 8      | `tickRate`          | Records per second, normally 60; must be above 0           |
+| 12     | `sessionInfoUpdate` | Counts changes to the session YAML, mainly useful live     |
+| 16     | `sessionInfoLen`    | Session YAML size in bytes                                 |
+| 20     | `sessionInfoOffset` | Session YAML position                                      |
+| 24     | `numVars`           | Number of variable headers                                 |
+| 28     | `varHeaderOffset`   | Position of the variable headers                           |
+| 32     | `numBuf`            | Number of buffers in use                                   |
+| 36     | `bufLen`            | Bytes per record                                           |
+| 40     | padding             | 8 bytes                                                    |
+| 48     | `varBuf[4]`         | Each `tickCount` (`i32`), `bufOffset` (`i32`), 8 bytes of padding |
+
+The live SDK rotates between the buffers so that readers do not collide with the writer. A file
+does not need that: the reader uses only `varBuf[0].bufOffset`, at byte 52, as the start of the
+records.
+
+### Disk sub-header (`DISK_SUB_HEADER_LEN`)
+
+Exists only in files, not in live shared memory. Offsets are from the start of the file.
+
+| Offset | Type  | Field                | Meaning                               |
+|--------|-------|----------------------|---------------------------------------|
+| 112    | `i64` | `sessionStartDate`   | Unix time the session started         |
+| 120    | `f64` | `sessionStartTime`   | Seconds                               |
+| 128    | `f64` | `sessionEndTime`     | Seconds                               |
+| 136    | `i32` | `sessionLapCount`    | Laps                                  |
+| 140    | `i32` | `sessionRecordCount` | Records written; 0 while still recording |
+
+A file shorter than the two headers together (144 bytes) is rejected.
+
+### Variable header (`VAR_HEADER_LEN`)
+
+Entry `i` starts at `var_header_offset + i * 144`. That this equals the size of the two fixed
+headers together is a coincidence.
+
+| Offset | Bytes | Field         | Meaning                                                    |
+|--------|-------|---------------|------------------------------------------------------------|
+| 0      | 4     | `type`        | Variable type, see below                                   |
+| 4      | 4     | `offset`      | Position inside each record, not in the file               |
+| 8      | 4     | `count`       | Number of elements; more than 1 for arrays                 |
+| 12     | 1     | `countAsTime` | The array holds successive samples in time, not one value per car |
+| 13     | 3     | padding       |                                                            |
+| 16     | 32    | `name`        | Exact iRacing name, such as `LapDistPct`                   |
+| 48     | 64    | `desc`        | Description                                                |
+| 112    | 32    | `unit`        | Unit, such as `m/s`                                        |
+
+`MAX_STRING` and `MAX_DESC` are storage widths, not text lengths: the text ends at the first NUL,
+or fills the field when there is none.
+
+`MAX_VARS` stops a corrupt `numVars` early with a clear error. The variable table is also checked
+against the file length before anything is allocated. Raise the limit if iRacing ever writes more
+than 4096 variables.
+
+### Variable types
+
 Variable types (`irsdk_VarType`):
 
 | Raw | `VarType`  | Bytes |
