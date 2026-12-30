@@ -490,6 +490,7 @@ pub fn get_import_status(state: State<'_, Arc<AppState>>) -> ImportStatus {
 
 #[tauri::command]
 pub async fn pick_ibt_file(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
     // Use the callback-based picker, not `blocking_pick_file()`: on macOS the
     // native NSOpenPanel needs the main thread's run loop, and calling the
     // blocking variant from a Tauri command can deadlock the app instead of
@@ -501,8 +502,12 @@ pub async fn pick_ibt_file(app: AppHandle) -> Result<Option<String>, String> {
         .pick_file(move |file| {
             let _ = tx.send(file);
         });
-    let file = rx.await.map_err(|e| e.to_string())?;
-    Ok(file.map(|f| f.to_string()))
+    let Some(file) = rx.await.map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let path = file.into_path().map_err(|e| e.to_string())?;
+    allow_picked_path(&path);
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
