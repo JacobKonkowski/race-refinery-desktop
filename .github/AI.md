@@ -21,11 +21,11 @@ Real people (mainly the two J's) review and write tests for changes prior to mer
 
 ## Product behavior
 
-The Race Refinery app itself does **not** call external AI services for telemetry analysis, coaching, or voice. Insights and coach callouts are local and deterministic. See [docs/PRIVACY.md](docs/PRIVACY.md) and [docs/SETUP.md](docs/SETUP.md).
+The Race Refinery app itself does **not** call external AI services for telemetry analysis, coaching, or voice. Insights and coach callouts are local and deterministic. See [docs/PRIVACY.md](../docs/PRIVACY.md) and [docs/SETUP.md](../docs/SETUP.md).
 
 ### Optional MCP bridge (off by default)
 
 Settings can enable a **localhost-only, read-only MCP server** so an external agent host
 (such as Cursor) can query imported session and lap data. Race Refinery still does not
 embed an LLM or send data to the cloud for that path; enablement and the listen URL are
-shown in Settings. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
+shown in Settings. Details: [docs/PRIVACY.md](../docs/PRIVACY.md).
