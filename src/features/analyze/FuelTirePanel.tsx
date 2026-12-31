@@ -17,6 +17,13 @@ interface Props {
   laps: LapSummary[];
 }
 
+/** Tires in the order the lines are drawn; recharts sorts by name unless told otherwise. */
+const TIRE_ORDER = ["LF", "RF", "LR", "RR"];
+
+function tireOrder(name: string | number | undefined): number {
+  return TIRE_ORDER.indexOf(String(name));
+}
+
 /** Fuel use, tire temps, and pressures from lap summaries. */
 export function FuelTirePanel({ laps }: Props) {
   const colors = useThemeColors();
@@ -68,7 +75,7 @@ export function FuelTirePanel({ laps }: Props) {
             <p className="muted">No fuel data for this session.</p>
           ) : (
             <ResponsiveContainer width="100%" height={160}>
-              <BarChart data={fuelData}>
+              <BarChart data={fuelData} accessibilityLayer={false}>
                 <CartesianGrid strokeDasharray="3 3" stroke={colors.chartGrid} />
                 <XAxis
                   dataKey="lapNumber"
@@ -93,7 +100,7 @@ export function FuelTirePanel({ laps }: Props) {
             <p className="muted">No tire temperature data for this session.</p>
           ) : (
             <ResponsiveContainer width="100%" height={160}>
-              <LineChart data={tireData}>
+              <LineChart data={tireData} accessibilityLayer={false}>
                 <CartesianGrid strokeDasharray="3 3" stroke={colors.chartGrid} />
                 <XAxis
                   dataKey="lapNumber"
@@ -101,8 +108,8 @@ export function FuelTirePanel({ laps }: Props) {
                   tick={{ fontSize: 11 }}
                 />
                 <YAxis stroke={colors.chartTick} tick={{ fontSize: 11 }} width={40} />
-                <Tooltip contentStyle={tooltipStyle} />
-                <Legend />
+                <Tooltip contentStyle={tooltipStyle} itemSorter={(item) => tireOrder(item.name)} />
+                <Legend itemSorter={(item) => tireOrder(item.value)} />
                 <Line
                   type="monotone"
                   dataKey="lfTemp"
@@ -152,7 +159,7 @@ export function FuelTirePanel({ laps }: Props) {
             </p>
           ) : (
             <ResponsiveContainer width="100%" height={160}>
-              <LineChart data={pressureData}>
+              <LineChart data={pressureData} accessibilityLayer={false}>
                 <CartesianGrid strokeDasharray="3 3" stroke={colors.chartGrid} />
                 <XAxis
                   dataKey="lapNumber"
@@ -160,8 +167,8 @@ export function FuelTirePanel({ laps }: Props) {
                   tick={{ fontSize: 11 }}
                 />
                 <YAxis stroke={colors.chartTick} tick={{ fontSize: 11 }} width={40} />
-                <Tooltip contentStyle={tooltipStyle} />
-                <Legend />
+                <Tooltip contentStyle={tooltipStyle} itemSorter={(item) => tireOrder(item.name)} />
+                <Legend itemSorter={(item) => tireOrder(item.value)} />
                 <Line
                   type="monotone"
                   dataKey="lfPressure"

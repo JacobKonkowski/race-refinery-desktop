@@ -210,4 +210,4 @@ native layer and the browser HUD at `http://127.0.0.1:17342/vr`.
 | Black screen / crash on launch | Disable other implicit OpenXR API layers and retry to isolate load-order conflicts |
 | HUD shows but no data | Live monitor running? Diagnostics **write age** should stay low while HUD is started |
 | Compositor always false | Layer does not write a heartbeat file; status uses producer write age + layer installed |
-| Spotter pack line never shows | Requires on-track traffic and `CarLeftRight` mapping in `live/pack.rs` |
+| Spotter traffic label never shows | It replaces fuel and speed at the bottom of the coach panel only while a car is alongside; nothing is drawn for "clear". Requires on-track traffic and `CarLeftRight` mapping in `live/pack.rs` |

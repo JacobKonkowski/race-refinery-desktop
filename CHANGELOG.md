@@ -15,11 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Session picker** (Ctrl+K) on every page, and comparison against your all-time best from another session.
 - **Overlays page** with a drag-to-place monitor layout editor.
 - **Puck**, a second built-in coach voice, read-only and selectable in Settings → Audio coach like any other pack.
+- **Penalty flag callouts**: the coach now calls the meatball ("Meatball flag. Pit for repairs."), a disqualification ("Disqualified.") and the furled black flag ("Black flag warning."). With the debris line below that makes four new clips, `flag_debris`, `flag_meatball`, `flag_disqualified` and `flag_black_warning`, in both built-in voices; a pack you recorded shows them as missing in Voice Studio and stays silent for those flags until you record them.
 
 ### Changed
 
 - **Release pipeline fixed.** Tag builds now bundle the OpenXR layer, attach both installers to a draft pre-release, and can be run by hand; the npm Tauri packages are aligned with the Rust crate (2.12). No change to the app.
 - **Dependencies updated** to clear security advisories and yanked releases (`serde_json`, `serde`, `pin-project-lite`; the npm test and build tooling, including `vitest` 5). Dependabot now groups minor and patch updates into one pull request per ecosystem. No change to the app.
+- **`sha2` updated to 0.11.** The hash that recognizes an already imported IBT is unchanged. No change to the app.
+- **`windows` updated to 0.62**, used for wheel buttons and the VR layer. The Windows calls are the same. No change to the app.
+- **Frontend build tools updated** to `vite` 8 and `@vitejs/plugin-react` 6. Building from source needs Node 20.19+ or 22.12+.
+- **Chart library updated** to `recharts` 3. The charts keep their tire order and mouse behavior.
 - **Renamed from PitWall to Race Refinery.** Bundle ID is now `com.racerefinery.desktop`, crates are `race-refinery-*`, the OpenXR layer is `XR_APILAYER_RACE_REFINERY_overlay` (`race-refinery-openxr-layer.dll`), and the VR shared memory is `Local\RaceRefineryVR`.
 - **Clean break, no migration.** Settings, the session database, and the track map cache now live in `%LOCALAPPDATA%\race-refinery\` and start fresh; the old `%LOCALAPPDATA%\pitwall-desktop\` folder is not read. Reinstall the VR layer from Live → Install VR layer; installing removes any old PitWall layer registration.
 - **Audio coach is clips-only.** Piper and Windows speech are gone. Every word is a clip from the active voice pack, made ahead of time; nothing is synthesized at run time. Retired settings `audioCoachVoice` / `audioCoachRate` are ignored on load.
@@ -39,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Re-import is all-or-nothing and keeps the session's laps in saved sets.
 - Files picked in the import dialog can be outside the telemetry folder.
 - Coach: fuel use per lap is measured at the line, and a flag is announced again after it clears.
+- Coach: the debris flag was called as "Black flag" and a real black flag was not called at all. Debris now says "Debris on track." and the black flag says "Black flag."
+- Coach: when two flags showed at the same time, only one was called. Both are now called, one after the other, if the second is still showing.
 - Voice pack manifests cannot point outside the pack folder.
 - Live: sectors are only timed when their start was seen, speed is in km/h, and stopping clears the page.
 - Live: the first and last sector of a lap are timed from where the car crosses the line, not the next 10 Hz frame, so they are right to a few milliseconds and the sectors add up to the lap time.
@@ -46,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Settings are saved atomically; a damaged file no longer resets every setting.
 - MCP `corner_consistency` ignores repeated laps and accepts at most 100.
 - VR: OpenXR layer state is per instance, widget opacity works, and the HUD server no longer allows other web pages to read telemetry.
+- VR: the coach panel no longer shows "CLEAR", and traffic labels (car left / right, three wide) take the place of fuel and speed at the bottom instead of being drawn over them.
 - Voice Studio cancels a held recording when the window loses focus.
 
 ## [0.1.0] - 2026-09-09

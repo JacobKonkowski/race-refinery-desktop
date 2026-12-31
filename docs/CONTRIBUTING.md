@@ -8,7 +8,7 @@ Thanks for helping improve Race Refinery.
 
 Same as [SETUP.md](SETUP.md):
 
-- Windows 10/11, Rust 1.89+, Node 18+
+- Windows 10/11, Rust 1.89+, Node 20.19+ or 22.12+
 - `npm install` then `npm run tauri dev`
 
 ---

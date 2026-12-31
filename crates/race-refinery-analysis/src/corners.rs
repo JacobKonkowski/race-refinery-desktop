@@ -102,7 +102,7 @@ impl LapTimeline {
             return None;
         }
         let covered = pct[pct.len() - 1] - pct[0];
-        let track_length_m = (covered > 0.5 && metres > 0.0).then(|| metres / covered);
+        let track_length_m = (covered > 0.5 && metres > 0.0).then_some(metres / covered);
         Some(Self {
             pct,
             ms,
