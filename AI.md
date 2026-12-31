@@ -4,13 +4,20 @@ Race Refinery uses AI tools as part of building and shipping the project. This n
 
 ## Software development
 
-AI assistants help with coding and engineering work, including:
+AI assistants help with coding and engineering work. Including and mostly limited to:
 
-- Drafting and editing application code, tests, and scripts
-- Exploring the codebase and proposing focused changes
-- Writing and updating documentation
+- Drafting and editing application code and tests (15%)
+- Exploring the codebase (50%)
+- Proposing focused changes (10%)
+- Writing and updating documentation (%25)
+
+_Percentages show estimations on AI usage per each type of work_
 
 People review and merge the result. AI assistance does not replace review, testing, or maintainer judgment.
+
+## Code-reviews
+
+Real people (mainly the two J's) review and write tests for changes prior to merging and releasing.
 
 ## Product behavior
 
