@@ -58,5 +58,5 @@ Surfaces for live widgets: **monitor** (always-on-top windows) and **VR** (OpenX
 - [PRIVACY.md](PRIVACY.md) — local-only data
 - [FIXTURES.md](FIXTURES.md) — tests without personal IBTs
 - [PLUGINS.md](PLUGINS.md) — extension points
-- [SECURITY.md](../SECURITY.md) — vulnerability reporting
-- [AI.md](../AI.md) — AI use for development
+- [SECURITY.md](../.github/SECURITY.md) — vulnerability reporting
+- [AI.md](../.github/AI.md) — AI use for development
