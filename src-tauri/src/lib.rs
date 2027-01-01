@@ -62,7 +62,7 @@ pub fn run() {
             if main_revealed_on_load.swap(true, Ordering::SeqCst) {
                 return;
             }
-            let _ = webview.show();
+            let _ = webview.window().show();
         })
         .setup(move |app| {
             #[cfg(feature = "updater")]

@@ -31,6 +31,7 @@ Race Refinery helps you get faster in iRacing: **Home** for a debrief of your la
 | [LIVE_TELEMETRY.md](LIVE_TELEMETRY.md) | Live service, demo clock, auto-import |
 | [COMPARISON.md](COMPARISON.md) | Live field awareness (leaderboard, gaps, pack) |
 | [ANALYSIS.md](ANALYSIS.md) | IBT pipeline, lap cleanup, pace eligibility |
+| [MAC_SUPPORT.md](MAC_SUPPORT.md) | Proposal: run on Mac with the live features off (not built) |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Dev conventions |
 | [DESIGN_NOTES.md](DESIGN_NOTES.md) | Product and SDK design choices |
 

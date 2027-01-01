@@ -84,7 +84,7 @@ impl MonitorOverlayService {
                 .inner_size(w, h)
                 .position(x, y)
                 .decorations(false)
-                .transparent(true)
+                // .transparent(true)
                 .always_on_top(true)
                 .skip_taskbar(true)
                 .resizable(true)
