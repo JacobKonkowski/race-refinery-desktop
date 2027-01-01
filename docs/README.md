@@ -31,7 +31,7 @@ Race Refinery helps you get faster in iRacing: **Home** for a debrief of your la
 | [LIVE_TELEMETRY.md](LIVE_TELEMETRY.md) | Live service, demo clock, auto-import |
 | [COMPARISON.md](COMPARISON.md) | Live field awareness (leaderboard, gaps, pack) |
 | [ANALYSIS.md](ANALYSIS.md) | IBT pipeline, lap cleanup, pace eligibility |
-| [newImporter.md](newImporter.md) | IBT file format, native IBT reader, session YAML |
+| [newImporter.md](NEW_IMPORTER.md) | IBT file format, native IBT reader, session YAML |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Dev conventions |
 | [DESIGN_NOTES.md](DESIGN_NOTES.md) | Product and SDK design choices |
 
