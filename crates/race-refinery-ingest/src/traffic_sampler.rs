@@ -1,31 +1,31 @@
 //! Sparse CarIdx proximity sampling during IBT import (not stored on every frame).
 
-use pitwall::{VarData, VariableInfo, VariableSchema};
+use crate::ibt_importer_raw::{RawIbt, Value, VarHeader};
 use race_refinery_analysis::{field_nearby, TrafficSample};
 
 /// Sample every N frames (~0.5 s at 60 Hz) so CarIdx arrays stay cheap.
 const SAMPLE_EVERY: usize = 30;
 
 pub struct TrafficSampler {
-    player_idx: Option<VariableInfo>,
-    lap: Option<VariableInfo>,
-    session_num: Option<VariableInfo>,
-    lap_dist_pct: Option<VariableInfo>,
-    car_idx_lap_dist: Option<VariableInfo>,
-    car_idx_on_pit: Option<VariableInfo>,
+    player_idx: Option<VarHeader>,
+    lap: Option<VarHeader>,
+    session_num: Option<VarHeader>,
+    lap_dist_pct: Option<VarHeader>,
+    car_idx_lap_dist: Option<VarHeader>,
+    car_idx_on_pit: Option<VarHeader>,
     frame_i: usize,
     samples: Vec<TrafficSample>,
 }
 
 impl TrafficSampler {
-    pub fn from_schema(schema: &VariableSchema) -> Self {
+    pub fn from_ibt(ibt: &RawIbt) -> Self {
         Self {
-            player_idx: schema.get_variable("PlayerCarIdx").cloned(),
-            lap: schema.get_variable("Lap").cloned(),
-            session_num: schema.get_variable("SessionNum").cloned(),
-            lap_dist_pct: schema.get_variable("LapDistPct").cloned(),
-            car_idx_lap_dist: schema.get_variable("CarIdxLapDistPct").cloned(),
-            car_idx_on_pit: schema.get_variable("CarIdxOnPitRoad").cloned(),
+            player_idx: ibt.var("PlayerCarIdx").cloned(),
+            lap: ibt.var("Lap").cloned(),
+            session_num: ibt.var("SessionNum").cloned(),
+            lap_dist_pct: ibt.var("LapDistPct").cloned(),
+            car_idx_lap_dist: ibt.var("CarIdxLapDistPct").cloned(),
+            car_idx_on_pit: ibt.var("CarIdxOnPitRoad").cloned(),
             frame_i: 0,
             samples: Vec::new(),
         }
@@ -49,26 +49,22 @@ impl TrafficSampler {
         let Some(lap_info) = &self.lap else {
             return;
         };
-        let player_idx = i32::from_bytes(data, player_info).unwrap_or(-1);
+        let player_idx = player_info.i32(data).unwrap_or(-1);
         if player_idx < 0 {
             return;
         }
-        let Ok(field_pct) = Vec::<f32>::from_bytes(data, dist_info) else {
+        let Some(field_pct) = read_array(data, dist_info, |v| Some(v.as_f64() as f32)) else {
             return;
         };
         let on_pit = self
             .car_idx_on_pit
             .as_ref()
-            .and_then(|v| Vec::<bool>::from_bytes(data, v).ok())
+            .and_then(|v| read_array(data, v, Value::as_bool))
             .unwrap_or_else(|| vec![false; field_pct.len()]);
         let player_pct = field_pct
             .get(player_idx as usize)
             .copied()
-            .or_else(|| {
-                self.lap_dist_pct
-                    .as_ref()
-                    .and_then(|v| f32::from_bytes(data, v).ok())
-            })
+            .or_else(|| self.lap_dist_pct.as_ref().and_then(|v| v.f32(data)))
             .unwrap_or(-1.0);
         let nearby = field_nearby(player_idx, player_pct, &field_pct, &on_pit);
         if !nearby {
@@ -78,9 +74,9 @@ impl TrafficSampler {
             session_num: self
                 .session_num
                 .as_ref()
-                .and_then(|v| i32::from_bytes(data, v).ok())
+                .and_then(|v| v.i32(data))
                 .unwrap_or(0),
-            lap: i32::from_bytes(data, lap_info).unwrap_or(0),
+            lap: lap_info.i32(data).unwrap_or(0),
             dist_pct: player_pct.clamp(0.0, 0.999),
             nearby: true,
         });
@@ -89,4 +85,17 @@ impl TrafficSampler {
     pub fn into_samples(self) -> Vec<TrafficSample> {
         self.samples
     }
+}
+
+/// Every element of a per-car array, converted with `convert`. `None` when any
+/// element is missing or cannot be converted, so a mistyped array is skipped
+/// rather than read as zeros.
+fn read_array<T>(
+    data: &[u8],
+    var: &VarHeader,
+    convert: impl Fn(Value) -> Option<T>,
+) -> Option<Vec<T>> {
+    (0..var.count)
+        .map(|i| var.value_at(data, i).and_then(&convert))
+        .collect()
 }

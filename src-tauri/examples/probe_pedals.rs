@@ -5,8 +5,7 @@
 use std::env;
 use std::path::PathBuf;
 
-use pitwall::ibt::IbtReader;
-use pitwall::{VarData, VariableInfo};
+use race_refinery_ingest::ibt_importer_raw::{RawIbt, VarHeader};
 
 const GAP: f32 = 0.05;
 
@@ -16,12 +15,11 @@ fn main() -> anyhow::Result<()> {
         .expect("usage: probe_pedals <path.ibt>")
         .into();
 
-    let mut reader = IbtReader::open(&path)?;
-    let schema = reader.variables().clone();
+    let ibt = RawIbt::open(&path)?;
 
-    let mut names: Vec<&VariableInfo> = schema
-        .variables
-        .values()
+    let mut names: Vec<&VarHeader> = ibt
+        .vars()
+        .iter()
         .filter(|v| {
             let n = v.name.to_ascii_lowercase();
             [
@@ -43,34 +41,32 @@ fn main() -> anyhow::Result<()> {
     for v in &names {
         println!(
             "  {:<24} {:?} x{} [{}] {}",
-            v.name, v.data_type, v.count, v.units, v.description
+            v.name, v.var_type, v.count, v.unit, v.desc
         );
     }
 
-    let get = |n: &str| schema.get_variable(n).cloned();
+    let get = |n: &str| ibt.var(n).cloned();
     let (throttle, throttle_raw) = (get("Throttle"), get("ThrottleRaw"));
     let (brake, brake_raw) = (get("Brake"), get("BrakeRaw"));
     let abs_active = get("BrakeABSactive");
     let gear = get("Gear");
 
-    let f = |data: &[u8], v: &Option<VariableInfo>| {
-        v.as_ref().and_then(|v| f32::from_bytes(data, v).ok())
-    };
+    let f = |data: &[u8], v: &Option<VarHeader>| v.as_ref().and_then(|v| v.f32(data));
     let (mut frames, mut braking, mut abs_gap, mut abs_flag, mut abs_both) =
         (0u64, 0u64, 0u64, 0u64, 0u64);
     let (mut on_throttle, mut tc_gap, mut blip, mut blip_neutral) = (0u64, 0u64, 0u64, 0u64);
     let mut max_brake_gap = 0f32;
     let mut max_tc_gap = 0f32;
-    while let Some((data, _, _)) = reader.read_next_frame()? {
+    for data in ibt.frames() {
         frames += 1;
         let flag = abs_active
             .as_ref()
-            .and_then(|v| bool::from_bytes(&data, v).ok())
+            .and_then(|v| v.bool(data))
             .unwrap_or(false);
         if flag {
             abs_flag += 1;
         }
-        if let (Some(b), Some(br)) = (f(&data, &brake), f(&data, &brake_raw)) {
+        if let (Some(b), Some(br)) = (f(data, &brake), f(data, &brake_raw)) {
             if br >= 0.1 {
                 braking += 1;
                 let g = br - b;
@@ -83,7 +79,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        if let (Some(t), Some(tr)) = (f(&data, &throttle), f(&data, &throttle_raw)) {
+        if let (Some(t), Some(tr)) = (f(data, &throttle), f(data, &throttle_raw)) {
             if tr > GAP {
                 on_throttle += 1;
                 let g = tr - t;
@@ -94,10 +90,7 @@ fn main() -> anyhow::Result<()> {
             }
             if t - tr > GAP {
                 blip += 1;
-                let g = gear
-                    .as_ref()
-                    .and_then(|v| i32::from_bytes(&data, v).ok())
-                    .unwrap_or(-1);
+                let g = gear.as_ref().and_then(|v| v.i32(data)).unwrap_or(-1);
                 if g == 0 {
                     blip_neutral += 1;
                 }

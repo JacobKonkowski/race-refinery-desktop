@@ -5,8 +5,7 @@ use std::collections::BTreeSet;
 use std::env;
 use std::path::PathBuf;
 
-use pitwall::ibt::IbtReader;
-use pitwall::{VarData, VariableInfo};
+use race_refinery_ingest::ibt_importer_raw::{RawIbt, VarHeader};
 
 fn main() -> anyhow::Result<()> {
     let path: PathBuf = env::args()
@@ -14,8 +13,7 @@ fn main() -> anyhow::Result<()> {
         .expect("usage: probe_tire_temps <path.ibt>")
         .into();
 
-    let mut reader = IbtReader::open(&path)?;
-    let schema = reader.variables();
+    let ibt = RawIbt::open(&path)?;
 
     let names = [
         "LFtempCL", "LFtempCM", "LFtempCR", "RFtempCL", "RFtempCM", "RFtempCR", "LRtempCL",
@@ -24,10 +22,8 @@ fn main() -> anyhow::Result<()> {
         "RRtempM", "RRtempR",
     ];
 
-    let infos: Vec<(&str, Option<VariableInfo>)> = names
-        .iter()
-        .map(|n| (*n, schema.get_variable(n).cloned()))
-        .collect();
+    let infos: Vec<(&str, Option<VarHeader>)> =
+        names.iter().map(|n| (*n, ibt.var(n).cloned())).collect();
 
     println!("Present channels:");
     for (n, info) in &infos {
@@ -47,11 +43,11 @@ fn main() -> anyhow::Result<()> {
         .collect();
 
     let mut idx = 0usize;
-    while let Some((data, _, _)) = reader.read_next_frame()? {
+    for data in ibt.frames() {
         if idx.is_multiple_of(60) {
             for (n, info) in &infos {
                 let Some(info) = info else { continue };
-                let v = f32::from_bytes(&data, info).unwrap_or(0.0);
+                let v = info.f32(data).unwrap_or(0.0);
                 if let Some((_, set)) = uniques.iter_mut().find(|(nn, _)| nn == n) {
                     set.insert((v * 10.0).round() as i32); // 0.1Â° buckets
                 }
